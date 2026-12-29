@@ -467,6 +467,37 @@ describe("recorders", () => {
 		}
 	});
 
+	test("a viewer who leaves between pictures doesn't keep the recorder's connection", async () => {
+		const connections = () =>
+			new Promise<number>((resolve) => recorder.getConnections((_, count) => resolve(count)));
+		const settles = async (count: number) => {
+			for (let i = 0; i < 40 && (await connections()) !== count; i++) await Bun.sleep(25);
+			return connections();
+		};
+		const before = await settles(0);
+		// Straight to the handler, because a socket would buffer every line and never hold it up.
+		const { fetch: handle } = createApp({
+			store,
+			login: await Login.open({ dir: await mkdtemp(join(dir, "login-")) }),
+			go2rtc: new Go2rtc(`http://127.0.0.1:${fake.port}`),
+			staticDir: dir,
+			allowedOrigins: [],
+		});
+		const response = await handle(
+			new Request(`${base}/api/replay/stills`, {
+				method: "POST",
+				body: JSON.stringify({ camera: "yard", day: await today(), from: 0, to: 86_400_000 }),
+			}),
+			app,
+		);
+		const reader = response?.body?.getReader();
+		await reader?.read();
+		await Bun.sleep(200);
+		expect(await connections()).toBe(before + 1);
+		await reader?.cancel();
+		expect(await settles(before)).toBe(before);
+	});
+
 	test("a clip refuses a bad stretch and a camera with no recorder", async () => {
 		const ask = async (query: string) => (await clipOf(query)).status;
 		const rest = "day=2026-11-06&quality=sub";

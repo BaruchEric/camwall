@@ -100,6 +100,16 @@ await all();
 check("another camera keeps the stretch", (await pictures()) > 0, await title());
 await page.waitForTimeout(1000);
 check("and stays still behind them", !(await playing()));
+const request = page.waitForRequest((sent) => sent.url().endsWith("/api/replay/stills"));
+await page.locator('.replay-bar [aria-label="Previous day"]').click();
+const asked = (await request).postDataJSON();
+await all();
+await page.waitForTimeout(1000);
+check(
+	"another day keeps it too",
+	asked.day < day && asked.from === 0 && (await pictures()) > 0 && !(await playing()),
+	`${asked.day}, ${await title()}`,
+);
 await page.locator('.replay-bar [aria-label="Play"]').click();
 await page.waitForTimeout(600);
 check("Play goes back to the picture", (await page.locator(".stills").count()) === 0);

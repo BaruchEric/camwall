@@ -303,6 +303,8 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 			},
 			cancel() {
 				gone.abort();
+				// A slow viewer leaves the reading parked between pictures, where no signal reaches it.
+				void reading.return();
 				finish();
 			},
 		});
