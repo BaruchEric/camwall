@@ -65,6 +65,10 @@ check(
 		all.every((time, i) => time.startsWith(`${i < 1 ? "09" : "10"}:${pad((55 + i * 10) % 60)}:00`)),
 	all.join(", "),
 );
+check(
+	"the controls stay on one row",
+	(await page.locator(".replay-bar").evaluate((bar) => bar.clientHeight)) < 50,
+);
 check("the timeline marks them", (await page.locator(".replay-move").count()) === 6);
 check("the picture goes on under the search", await playing());
 
