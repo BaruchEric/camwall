@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { framesOf } from "@/server/dvr/fake";
 import {
 	clipFile,
 	codecOf,
@@ -8,6 +10,9 @@ import {
 	samplePayload,
 	splitNals,
 } from "@/server/fmp4";
+import { readSps } from "@/server/sps";
+
+const clips = join(import.meta.dir, "../demo");
 
 const SPS = [0x67, 0x64, 0x00, 0x2a, 0xad];
 const PPS = [0x68, 0xee, 0x3c, 0xb0];
@@ -41,6 +46,15 @@ describe("parameter sets", () => {
 		const sets = findParameterSets(key);
 		expect([...(sets?.sps ?? [])]).toEqual(SPS);
 		expect([...(sets?.pps ?? [])]).toEqual(PPS);
+	});
+
+	test("say that no picture is reordered, which a recorder leaves out", async () => {
+		const clip = Buffer.from(await Bun.file(join(clips, "clip-sub.h264")).arrayBuffer());
+		const [first] = framesOf(clip);
+		const raw = splitNals(first?.data ?? clip).find((nal) => ((nal[0] ?? 0) & 0x1f) === 7);
+		expect(readSps(raw ?? clip)?.restriction).toBeNull();
+		const sets = findParameterSets(first?.data ?? clip);
+		expect(readSps(sets?.sps ?? clip)?.restriction).toEqual({ maxReorder: 0, maxDecBuffering: 1 });
 	});
 
 	test("are missing from a plain frame", () => {

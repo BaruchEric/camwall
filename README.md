@@ -113,7 +113,7 @@ What to expect:
 - Stills open their own connection too, and use the small stream. The browser turns them into pictures. On a recorder reached over a VPN, a set of 24 took about 8 seconds, with the first after 2.
 - A search for movement also opens its own connection and uses the small stream, two searches at a time at most. It asks for the recorder's fast playback, which sends key frames only, and compares them with ffmpeg. On the tested recorder's own network an hour takes about 40 seconds and a day about five or six minutes. A camera that changes between day and night mode, or a light switched on, counts as movement.
 - A clip opens its own connection to the recorder and is built in the server's memory, two at a time at most. Closing the page stops it.
-- Steps show every picture the recorder kept, with two exceptions that come from the recorder and the browser. Just after a seek the tested recorder sends only every fourth picture of the first second, so a step there fetches the stretch again in full. And a browser shows a picture only once it has the ones that follow, so the last second before a gap can't be held on screen. Steps pass over it, as play does.
+- Steps show every picture the recorder kept, up to the last one before a gap. Just after a seek the tested recorder sends only every fourth picture of the first second, so a step there fetches the stretch again in full.
 - A step forward crosses a gap in the recording to the first picture after it. A step back returns across it only while the browser still holds the video from before, at least the last 30 seconds played. Otherwise it stops at the first picture of that recording, and the timeline or `Left` gets you further back.
 - Gaps in a motion-recorded channel are skipped, not played. Footage from the last few seconds isn't readable yet, so a replay that catches up with the present stops there until you press play again.
 - Speed depends on the link. 8x on the big stream needs about 22 Mbit/s from the recorder to the viewer. Switch to SD if the picture keeps waiting.
@@ -154,7 +154,9 @@ browser ── /ws/replay/:camera/:quality ──> camwall (Bun) ── port 878
 
 go2rtc pulls each stream once, however many people watch, and repackages H.264 as fragmented MP4 with no transcoding. The browser feeds that into Media Source Extensions and keeps playback within about 2.5 seconds of live. The server syncs go2rtc's stream list from `config.json` on start, on every change, and every 15 seconds.
 
-For playback, the server opens one recorder connection per viewer. The recorder only moves forward when asked, so the server asks until it holds six seconds of video ahead of the viewer, then waits. It wraps each H.264 frame in MP4 without transcoding and stamps it with the time of day, so the browser's clock and the timeline agree.
+For playback, the server opens one recorder connection per viewer. The recorder only moves forward when asked, so the server asks until it holds six seconds of video ahead of the viewer, then waits. The recorder answers in the order it was asked, so the server keeps at most 48 requests waiting on it. A seek then gets through without sitting behind a pile of them, which on a wall of cameras used to take seconds. The server wraps each H.264 frame in MP4 without transcoding and stamps it with the time of day, so the browser's clock and the timeline agree.
+
+One line of the video's header changes on the way. The tested recorder doesn't say that its pictures arrive in the order they are shown, and a browser that isn't told holds the newest few back in case an earlier one is still to come. The server adds the line, so the last pictures before a gap, and at the end of the footage, show.
 
 ## Development
 
@@ -169,6 +171,8 @@ bun run typecheck && bun run lint && bun run test && bun run build
 `bun run e2e` drives the demo stack in Chrome and needs Node and a local Chrome. Its last part sets a throwaway password on the demo and takes it off again. `CAMWALL_BROWSER=webkit node e2e/stills.mjs` checks stills in Safari's engine, once `bunx playwright-core install webkit` has fetched it.
 
 The server needs `ffmpeg` on its path to find movement, and so do the tests. The Docker image has it. Everything else works without it. `e2e/motion.mjs`, `e2e/step.mjs` and `e2e/bookmarks.mjs` take `CAMWALL_BROWSER=webkit` too.
+
+The demo's recorder is a stand-in, `src/server/dvr/fake.ts`. It copies the habits of the tested recorder that have broken playback before. After a seek between two key frames it sends one picture in four up to the next key frame. Its video headers leave out the line about picture order. And it takes requests one at a time, each costing `CAMWALL_FAKE_PULL_MS` milliseconds for every camera playing: 0.25 by default, so a wall of twelve gets about 330 answers a second.
 
 If Docker already uses port 8090, put `PORT=8091` in `.env.local` before running
 `bun run start` or `bun run dev`. Bun loads this local file automatically; the

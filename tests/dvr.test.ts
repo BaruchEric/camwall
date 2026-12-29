@@ -23,6 +23,7 @@ import {
 	words,
 } from "@/server/dvr/protocol";
 import {
+	MAX_OWED,
 	nextRecorded,
 	ReplayMux,
 	type ReplayOutput,
@@ -366,6 +367,84 @@ describe("against a fake recorder", () => {
 		const joined = timesOf(1)[0] ?? 0;
 		expect(joined).toBeGreaterThanOrEqual(3_601_000);
 		expect(joined).toBeLessThan(3_603_000);
+	});
+
+	test("a seek between key frames gets one picture in four up to the next key frame", async () => {
+		const { sent, out } = collect();
+		const session = new ReplaySession(request(1, 3_600_400), out);
+		await session.start();
+		await until(() => sent.length > 12);
+		session.stop();
+		const starts = sent.flatMap((data) => fragmentStart(data) ?? []);
+		expect(starts.slice(0, 7)).toEqual([
+			3_600_000, 3_600_267, 3_600_533, 3_600_800, 3_601_000, 3_601_067, 3_601_133,
+		]);
+	});
+
+	test("a seek waits behind few pulls on a recorder that has fallen behind", async () => {
+		// Five milliseconds a pull is 200 a second, a quarter of what a session would send.
+		const slow = await startFakeRecorder(clips, 0, { pullMs: 5 });
+		const { port } = slow.address() as AddressInfo;
+		const { events, out } = collect();
+		const session = new ReplaySession(
+			{ ...request(1, 3_600_000), address: { ...address, port } },
+			out,
+		);
+		try {
+			await session.start();
+			await Bun.sleep(1000);
+			const asked = performance.now();
+			session.handle({ type: "seek", ms: 7_200_000 });
+			await until(() => events.includes("seeked"));
+			// 48 pulls are a quarter of a second here. Unbounded, a second's pile took three.
+			expect(performance.now() - asked).toBeLessThan(1200);
+			expect(MAX_OWED).toBeLessThanOrEqual(60);
+		} finally {
+			session.stop();
+			slow.close();
+		}
+	});
+
+	test("pulls a recorder never answers do not stop the asking for good", async () => {
+		// Half the answers missing fills the 48 it may owe within 96 pulls, a second and a half
+		// of footage. More than that can only come once those are written off.
+		const lossy = await startFakeRecorder(clips, 0, { answerEvery: 2 });
+		const { port } = lossy.address() as AddressInfo;
+		const { events, sent, out } = collect();
+		const session = new ReplaySession(
+			{ ...request(1, 3_600_000), address: { ...address, port } },
+			out,
+		);
+		try {
+			await session.start();
+			for (let i = 0; i < 600 && sent.length <= 36; i++) await Bun.sleep(10);
+			expect(sent.length).toBeGreaterThan(36);
+			expect(events).not.toContain("error");
+		} finally {
+			session.stop();
+			lossy.close();
+		}
+	});
+
+	test("a recorder that goes silent ends the replay with an error, not a wait without end", async () => {
+		const hung = await startFakeRecorder(clips, 0, { muteAfter: 40 });
+		const { port } = hung.address() as AddressInfo;
+		const { events, out } = collect();
+		const session = new ReplaySession(
+			{ ...request(1, 3_600_000), address: { ...address, port } },
+			out,
+		);
+		try {
+			await session.start();
+			await Bun.sleep(6000);
+			expect(events).not.toContain("error");
+			for (let i = 0; i < 400 && !events.includes("error"); i++) await Bun.sleep(10);
+			expect(events).toContain("error");
+			expect(events).not.toContain("end");
+		} finally {
+			session.stop();
+			hung.close();
+		}
 	});
 
 	test("the last recording of a day ends the replay", async () => {

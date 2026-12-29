@@ -42,6 +42,19 @@ export const STUCK_PULLS = 400;
  * just moved on a wall of cameras takes seconds to send each of them its first pictures.
  */
 const MOVE_GRACE_PULLS = 2400;
+/**
+ * Pulls the recorder may still owe an answer to. It answers in the order it was asked, so a seek
+ * waits behind every pull sent before it, and a wall of cameras takes it seconds to work through
+ * a pile of them.
+ */
+export const MAX_OWED = 48;
+/** A recorder that owes answers and sends nothing through this many ticks has stopped. */
+const SILENT_TICKS = 8000 / TICK_MS;
+/**
+ * Ticks the recorder may hold every pull it is allowed without answering one. After that the
+ * pulls are written off, so an answer that never comes cannot stop the asking for good.
+ */
+const SHUT_TICKS = 3000 / TICK_MS;
 const MAX_QUEUED_BYTES = 8 * 1024 * 1024;
 const SPANS_REFRESH_MS = 10_000;
 export const FALLBACK_FRAME_MS = 67;
@@ -125,6 +138,12 @@ export class ReplaySession {
 	#clock: number;
 	#lastClock = -1;
 	#stuck = 0;
+	/** Pulls sent and not yet answered. */
+	#owed = 0;
+	/** Ticks that wanted video while the recorder sent nothing at all. */
+	#silent = 0;
+	/** Ticks that could not ask, with no pull answered since the last of them. */
+	#shut = 0;
 	/** The newest frame from any channel since the last move. */
 	#lastFrameMs: number | null = null;
 	#moving = false;
@@ -276,8 +295,13 @@ export class ReplaySession {
 			this.#fail(error);
 			return;
 		}
-		// Frames ahead of this point in the stream were already on their way from the old spot.
+		// Frames ahead of this point in the stream were already on their way from the old spot, and
+		// so were the answers to every pull sent before the move.
 		this.#moving = false;
+		this.#clock = ms;
+		this.#owed = 0;
+		this.#silent = 0;
+		this.#shut = 0;
 		if (announce) this.#out.event({ type: "seeked", ms });
 		const queued = this.#queuedMove;
 		this.#queuedMove = null;
@@ -285,7 +309,12 @@ export class ReplaySession {
 	}
 
 	#receive(message: Message): void {
+		this.#silent = 0;
 		if (message.type === REPLAY && message.code === Code.pull) {
+			this.#shut = 0;
+			// An answer that arrives during a move is to a pull from the old spot.
+			if (this.#moving) return;
+			this.#owed = Math.max(0, this.#owed - 1);
 			this.#clock = parseStatus(message.body).ms;
 			return;
 		}
@@ -387,13 +416,25 @@ export class ReplaySession {
 		// arrive, and a shorter lead would leave it waiting on them.
 		if (ahead >= LEAD_MS * Math.max(1, this.#rate)) return;
 		if (this.#skipSilence()) return;
-		this.#stuck = this.#clock === this.#lastClock ? this.#stuck + PULLS : 0;
+		// Both counts are in ticks that want video, so a long hold on one picture adds nothing.
+		if (this.#owed > 0 && ++this.#silent > SILENT_TICKS) {
+			this.#fail(new Error("The recorder stopped answering"));
+			return;
+		}
+		if (this.#owed >= MAX_OWED && ++this.#shut > SHUT_TICKS) {
+			this.#owed = 0;
+			this.#shut = 0;
+		}
+		// A recorder that has fallen behind gets only as many pulls as it has answered.
+		const pulls = Math.min(PULLS, MAX_OWED - this.#owed);
+		this.#stuck = this.#clock === this.#lastClock ? this.#stuck + pulls : 0;
 		this.#lastClock = this.#clock;
 		if (this.#stuck >= STUCK_PULLS) {
 			this.#finish();
 			return;
 		}
-		for (let i = 0; i < PULLS; i++) connection.send(REPLAY, Code.pull);
+		for (let i = 0; i < pulls; i++) connection.send(REPLAY, Code.pull);
+		this.#owed += pulls;
 	}
 }
 

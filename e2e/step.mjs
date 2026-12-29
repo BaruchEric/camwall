@@ -20,6 +20,24 @@ const context = await browser.newContext({ viewport: { width: 1280, height: 800 
 const page = await context.newPage();
 const errors = [];
 page.on("pageerror", (error) => errors.push(error.message));
+// Keeps hold of each tile's video buffer, to time a seek against one.
+await page.addInitScript(() => {
+	window.camwallBuffers = [];
+	const add = MediaSource.prototype.addSourceBuffer;
+	MediaSource.prototype.addSourceBuffer = function (...args) {
+		const buffer = add.apply(this, args);
+		window.camwallBuffers.push(buffer);
+		return buffer;
+	};
+});
+/** When the server last said a seek was done, to time one. */
+let seekedAt = 0;
+page.on("websocket", (socket) => {
+	if (!socket.url().includes("/ws/replay")) return;
+	socket.on("framereceived", ({ payload }) => {
+		if (typeof payload === "string" && payload.includes('"seeked"')) seekedAt = Date.now();
+	});
+});
 
 const pad = (n) => String(n).padStart(2, "0");
 const yesterday = new Date(Date.now() - 86_400_000);
@@ -170,7 +188,12 @@ await page.waitForFunction(
 	undefined,
 	{ timeout: 40_000 },
 );
-// The playhead runs a little past the last picture before it stops, so count from the video's end.
+// The notice comes up a moment before the picture stops, on its last one or a little past it.
+await page.waitForFunction(() => {
+	const video = document.querySelector(".replay-picture video");
+	return video.currentTime >= video.buffered.end(video.buffered.length - 1) - 1 / 15;
+});
+// So count from the video's end.
 const end = await page.evaluate(() => {
 	const { buffered } = document.querySelector(".replay-picture video");
 	return buffered.end(buffered.length - 1);
@@ -244,6 +267,32 @@ await page.keyboard.press(">");
 await page.keyboard.press(">");
 check("> comes back up to normal", (await rate()) === 1 && (await chip()) === "1x");
 
+// A seek that lands between two key frames gets one picture in four from the recorder, up to
+// the next key frame. A step there still moves one picture, because the player asks for all.
+await page.keyboard.press(" ");
+await page.waitForTimeout(300);
+const thinFrom = await time();
+await page.keyboard.press("ArrowRight");
+await page.waitForFunction((was) => {
+	const video = document.querySelector(".replay-picture video");
+	return !video.seeking && video.readyState >= 2 && video.currentTime > was + 9;
+}, thinFrom);
+const thinLook = await look();
+const thinFirst = await press(".");
+check(
+	"the first step after a seek shows another picture",
+	Math.abs(thinFirst) < 0.27 && (await look()) !== thinLook,
+	ms(thinFirst),
+);
+const thinOn = [await press("."), await press("."), await press(".")];
+check("and each one after it is one picture on", thinOn.every(one), thinOn.map(ms).join(", "));
+const thinBack = [await press(","), await press(","), await press(",")];
+check(
+	"and one picture back",
+	thinBack.every((delta) => one(-delta)),
+	thinBack.map(ms).join(", "),
+);
+
 // A wall steps every tile to the same instant.
 await page.goto(`${base}/?view=all&replay=&at=${day}T12:05:00`);
 await page.waitForSelector(".replay-wall");
@@ -261,43 +310,36 @@ await page.waitForFunction(
 	undefined,
 	{ timeout: 30_000 },
 );
-await page.keyboard.press(".");
-await page.waitForTimeout(600);
-const held = await tiles();
-await page.keyboard.press(".");
-await page.waitForTimeout(600);
-const stepped = await tiles();
-const moved = stepped.map((tile, i) => tile.time - (held[i]?.time ?? 0));
+// A recorder playing a wall is slow, and takes a seek only after every pull sent before it.
+// The second seek comes while the server is still filling up after the first.
+await page.keyboard.press("ArrowRight");
+await page.waitForTimeout(700);
+const asked = Date.now();
+await page.keyboard.press("ArrowRight");
+for (let i = 0; i < 100 && seekedAt < asked; i++) await page.waitForTimeout(20);
 check(
-	"a step holds every tile",
-	stepped.length >= 4 && stepped.every((tile) => tile.paused),
-	`${stepped.length} tiles`,
+	"a wall that is still filling takes a seek at once",
+	seekedAt >= asked && seekedAt - asked < 600,
+	`${seekedAt - asked} ms`,
 );
-check(
-	"and moves them all to the same instant, one picture on",
-	stepped.every((tile) => Math.abs(tile.time - stepped[0].time) < 0.0015) && one(moved[0]),
-	ms(moved[0] ?? 0),
+await page.waitForFunction(
+	() =>
+		[...document.querySelectorAll(".replay-tile video")].filter(
+			(video) => video.readyState >= 2 && !video.paused && !video.seeking,
+		).length >= 4,
+	undefined,
+	{ timeout: 30_000 },
 );
-await page.keyboard.press(",");
-await page.waitForTimeout(600);
-const returned = await tiles();
-check(
-	"and back together",
-	returned.every((tile) => Math.abs(tile.time - returned[0].time) < 0.0015) &&
-		one(stepped[0].time - returned[0].time),
-);
-// Far enough back to run out of what the wall fetched, which it began at 12:05:00.
 const lead = () =>
 	page.evaluate(
 		() =>
 			[...document.querySelectorAll(".replay-tile video")].find((v) => v.readyState >= 2)
 				?.currentTime ?? 0,
 	);
-const wallFrom = await lead();
-const wallSteps = Math.ceil((wallFrom - 43_500) * 15) + 12;
-for (let i = 0; i < wallSteps; i++) {
+/** Presses a key and waits for every tile to show its picture at one new instant. */
+const wallPress = async (key) => {
 	const before = await lead();
-	await page.keyboard.press(",");
+	await page.keyboard.press(key);
 	await page
 		.waitForFunction(
 			(was) => {
@@ -314,14 +356,90 @@ for (let i = 0; i < wallSteps; i++) {
 			{ timeout: 10_000 },
 		)
 		.catch(() => undefined);
-}
+};
+// A buffer says it has taken video in a moment after it is free again. A seek that comes in
+// between starts throwing the old video away, and the tile must not take what is left of it
+// for the first of the new. The tile that did led the wall from a spot with no video.
+const every = () =>
+	page.evaluate(() =>
+		[...document.querySelectorAll(".replay-tile video")].map((video) => ({
+			time: video.currentTime,
+			paused: video.paused,
+		})),
+	);
+await page.waitForTimeout(1500);
+const raceFrom = await lead();
+const raced = await page.evaluate(
+	() =>
+		new Promise((done) => {
+			setTimeout(() => done(false), 10_000);
+			// The last tile, so the one caught out is not the first in line to lead.
+			const listen = { once: true };
+			window.camwallBuffers.at(-1)?.addEventListener(
+				"update",
+				() => {
+					window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+					done(true);
+				},
+				listen,
+			);
+		}),
+);
+await page.waitForTimeout(2500);
+const settled = await every();
+await page.waitForTimeout(2000);
+const carried = await every();
+check(
+	"a seek that comes as a tile takes in video lands every tile on the new spot",
+	raced &&
+		carried.length >= 4 &&
+		carried.every(
+			(tile, i) =>
+				!tile.paused && tile.time > raceFrom + 9 && tile.time - (settled[i]?.time ?? 0) > 1.5,
+		),
+	`${carried.filter((tile) => tile.paused).length} of ${carried.length} tiles held, ${ms((carried[0]?.time ?? 0) - raceFrom)} on`,
+);
+// The first step after a seek fetches the pictures the recorder left out, which takes a moment.
+await wallPress(".");
+const held = await tiles();
+await wallPress(".");
+const stepped = await tiles();
+const moved = stepped.map((tile, i) => tile.time - (held[i]?.time ?? 0));
+check(
+	"a step holds every tile",
+	stepped.length >= 4 && stepped.every((tile) => tile.paused),
+	`${stepped.length} tiles`,
+);
+check(
+	"and moves them all to the same instant, one picture on",
+	stepped.every((tile) => Math.abs(tile.time - stepped[0].time) < 0.0015) && one(moved[0]),
+	ms(moved[0] ?? 0),
+);
+await wallPress(",");
+const returned = await tiles();
+check(
+	"and back together",
+	returned.every((tile) => Math.abs(tile.time - returned[0].time) < 0.0015) &&
+		one(stepped[0].time - returned[0].time),
+);
+// Far enough back to run out of what the wall fetched, which begins where the last seek went.
+const fetchedFrom = await page.evaluate(() =>
+	Math.min(
+		...[...document.querySelectorAll(".replay-tile video")]
+			.filter((video) => video.readyState >= 2 && video.buffered.length > 0)
+			.map((video) => video.buffered.start(0)),
+	),
+);
+const wallFrom = await lead();
+const wallSteps = Math.ceil((wallFrom - fetchedFrom) * 15) + 12;
+for (let i = 0; i < wallSteps; i++) await wallPress(",");
 const wallBack = await tiles();
 const wallMoved = wallFrom - (wallBack[0]?.time ?? 0);
 check(
 	"a wall steps back past what it fetched, every tile together",
 	wallBack.length >= 4 &&
 		wallBack.every((tile) => tile.paused && Math.abs(tile.time - wallBack[0].time) < 0.0015) &&
-		wallBack[0].time < 43_500 &&
+		wallBack[0].time < fetchedFrom &&
 		Math.abs(wallMoved - wallSteps / 15) < 0.01,
 	`${wallSteps} steps, ${ms(wallMoved)} back, ${wallBack.length} tiles`,
 );

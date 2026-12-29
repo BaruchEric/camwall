@@ -575,11 +575,14 @@ export class ReplayPlayer {
 		const buffer = track.buffer;
 		if (!buffer || buffer.updating) return;
 		if (track.clearing) {
-			track.clearing = false;
+			// The flag stays up until the buffer is seen empty. An append that ended just before
+			// the seek reports in after the removal has begun, with the old video still there, and
+			// the track would land on it.
 			if (buffer.buffered.length > 0) {
-				buffer.remove(0, buffer.buffered.end(buffer.buffered.length - 1));
+				buffer.remove(0, Number.POSITIVE_INFINITY);
 				return;
 			}
+			track.clearing = false;
 		}
 		const ranges = bufferedRanges(buffer);
 		const oldest = ranges[0]?.[0];
@@ -668,6 +671,8 @@ export class ReplayPlayer {
 		if (there[0]) this.#master = there[0].id;
 		for (const track of there) track.video.currentTime = time;
 		this.#time = time;
+		// The one that leads from here was parked while another led, and nothing else starts it.
+		if (!this.#paused && this.#state !== "ended") there[0]?.video.play().catch(() => undefined);
 		// Say where the jump landed now. Until the next watch the clock, and anything that
 		// reads it like a camera step or a skip, would still be at the old spot.
 		this.#listener.onTime(Math.min(DAY_MS, Math.round(time * 1000)));

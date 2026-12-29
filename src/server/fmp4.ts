@@ -1,4 +1,5 @@
 /** MP4 from H.264 access units: fragments for Media Source Extensions, whole files for clips. */
+import { withoutReorder } from "@/server/sps";
 
 const TIMESCALE = 1000;
 const NAL_SPS = 7;
@@ -58,12 +59,17 @@ export type StreamInfo = {
 	height: number;
 };
 
-/** The parameter sets of a key frame, or null if this frame does not carry them. */
+/**
+ * The parameter sets of a key frame, or null if this frame does not carry them. A recorder's
+ * pictures come in the order they are shown, but its SPS does not say so, and a decoder that is
+ * not told holds the newest ones back until more arrive. At the end of a recording none do, so
+ * the SPS handed on says it.
+ */
 export function findParameterSets(data: Uint8Array): { sps: Uint8Array; pps: Uint8Array } | null {
 	const nals = splitNals(data);
 	const sps = nals.find((nal) => nalType(nal) === NAL_SPS);
 	const pps = nals.find((nal) => nalType(nal) === NAL_PPS);
-	return sps && pps ? { sps, pps } : null;
+	return sps && pps ? { sps: withoutReorder(sps), pps } : null;
 }
 
 /** The value for `codecs=` in a MIME type. */

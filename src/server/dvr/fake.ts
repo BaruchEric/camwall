@@ -20,28 +20,55 @@ import {
 	words,
 } from "@/server/dvr/protocol";
 import { splitNals } from "@/server/fmp4";
+import { withoutRestriction } from "@/server/sps";
 
 const CHANNELS = 32;
 const DATE_ID = 1473;
 const FRAME_MS = 1000 / 15;
 const KEY_EVERY = 15;
+/** After a seek only every fourth picture comes, up to the next key frame. */
+const THIN_EVERY = 4;
 /** From this rate up the recorder sends key frames only, and at the higher one it skips some. */
 const KEYS_ONLY_RATE = 8000;
 const FEW_KEYS_RATE = 64_000;
 const FEW_KEYS_MS = 4800;
 const DAYS_BACK = 3;
 const HOUR_MINUTES = 60;
+const NAL_SPS = 7;
 
 export type FakeFrame = { data: Buffer; key: boolean };
 
-/** Annex B cut into one entry per picture, parameter sets staying with their key frame. */
+/** Where this stand-in copies a habit of the real recorder that a test may want off. */
+export type FakeOptions = {
+	/**
+	 * Milliseconds one pull takes for each channel playing. The real recorder slows down the same
+	 * way on a wall of cameras, and takes everything it is sent in turn, so a seek waits behind
+	 * the pulls sent before it.
+	 */
+	pullMs?: number;
+	/**
+	 * A seek that lands between two key frames gets the key frame before it and then one picture
+	 * in four, up to the next key frame. False sends every picture.
+	 */
+	thin?: boolean;
+	/** Answers one pull in this many. The pictures of the rest still come, with no word after. */
+	answerEvery?: number;
+	/** Says nothing more after this many pulls, as a recorder that has hung does. */
+	muteAfter?: number;
+};
+
+/**
+ * Annex B cut into one entry per picture, parameter sets staying with their key frame. The real
+ * recorder never says how far its pictures may be reordered, which makes a browser hold the
+ * newest ones back, so the encoder's word on that is taken out of these clips.
+ */
 export function framesOf(clip: Buffer): FakeFrame[] {
 	const frames: FakeFrame[] = [];
 	let pending: Uint8Array[] = [];
 	const startCode = Buffer.from([0, 0, 0, 1]);
 	for (const nal of splitNals(clip)) {
-		pending.push(startCode, nal);
 		const type = (nal[0] ?? 0) & 0x1f;
+		pending.push(startCode, type === NAL_SPS ? withoutRestriction(nal) : nal);
 		if (type === 1 || type === 5) {
 			frames.push({ data: Buffer.concat(pending), key: type === 5 });
 			pending = [];
@@ -121,7 +148,18 @@ function monthCount(now: Date): number {
 class Session {
 	#socket: Socket;
 	#clips: Clips;
+	#pullMs: number;
+	#thin: boolean;
+	#answerEvery: number;
+	#muteAfter: number;
+	#pulls = 0;
 	#reader = new MessageReader();
+	/** Messages not looked at yet, while a pull takes its time. */
+	#waiting: Message[] = [];
+	#working = false;
+	#busyUntil = 0;
+	/** Pictures before this moment come thinned. */
+	#thinUntil = 0;
 	#clock = 0;
 	#nextFrame = 0;
 	/** Every channel in the last mask, played on one clock the way the real recorder does. */
@@ -131,13 +169,43 @@ class Session {
 	#rate = NORMAL_RATE;
 	#lastKey = new Map<number, number>();
 
-	constructor(socket: Socket, clips: Clips) {
+	constructor(socket: Socket, clips: Clips, options: FakeOptions) {
+		const {
+			pullMs = 0,
+			thin = true,
+			answerEvery = 1,
+			muteAfter = Number.POSITIVE_INFINITY,
+		} = options;
 		this.#socket = socket;
 		this.#clips = clips;
+		this.#pullMs = pullMs;
+		this.#thin = thin;
+		this.#answerEvery = answerEvery;
+		this.#muteAfter = muteAfter;
 		socket.on("data", (chunk) => {
-			for (const message of this.#reader.push(Buffer.from(chunk))) this.#handle(message);
+			for (const message of this.#reader.push(Buffer.from(chunk))) {
+				if (this.#pullMs > 0) this.#waiting.push(message);
+				else this.#handle(message);
+			}
+			void this.#work();
 		});
 		socket.on("error", () => socket.destroy());
+		socket.on("close", () => {
+			this.#waiting = [];
+		});
+	}
+
+	/** Takes the waiting messages in turn, each pull using up its time before the next. */
+	async #work(): Promise<void> {
+		if (this.#working) return;
+		this.#working = true;
+		while (this.#waiting.length > 0) {
+			const wait = this.#busyUntil - performance.now();
+			if (wait >= 1) await Bun.sleep(wait);
+			const message = this.#waiting.shift();
+			if (message && !this.#socket.destroyed) this.#handle(message);
+		}
+		this.#working = false;
 	}
 
 	#send(type: number, code: number, body?: Buffer): void {
@@ -145,6 +213,7 @@ class Session {
 	}
 
 	#handle({ type, code, body }: Message): void {
+		if (this.#pulls > this.#muteAfter) return;
 		if (type === SYSTEM) {
 			if (code === Code.login) this.#send(SYSTEM, Code.login, words(0, 0x01000005, 0x8000001f));
 			else this.#send(SYSTEM, code, Buffer.alloc(4));
@@ -211,7 +280,9 @@ class Session {
 		if (flags === Control.seek) {
 			this.#lastKey.clear();
 			this.#clock = body.readUInt32BE(8);
-			this.#nextFrame = this.#clock - (this.#clock % 1000);
+			const key = this.#clock - (this.#clock % 1000);
+			this.#nextFrame = key;
+			this.#thinUntil = this.#thin && this.#clock > key ? key + 1000 : 0;
 		}
 		this.#send(REPLAY, Code.control, body.subarray(0, 28));
 	}
@@ -226,17 +297,37 @@ class Session {
 		return true;
 	}
 
-	#pull(): void {
-		this.#clock += (PULL_MS * this.#rate) / NORMAL_RATE;
+	/**
+	 * The picture a channel has at this moment. The real recorder's video comes in layers, so its
+	 * thinned pictures decode without the ones left out. These clips have no layers, so a thinned
+	 * picture here is its key frame again, which decodes on its own.
+	 */
+	#frame(channel: number, ms: number, index: number, thinned: boolean): FakeFrame | undefined {
+		if (channel === MOVING_CHANNEL) return movingFrame(this.#clips.moving, ms, index);
 		const clips = this.#clips[this.#quality];
+		const into = index % KEY_EVERY;
+		const frame = clips[(thinned ? index - into : index) % clips.length];
+		return frame && thinned && into > 0 ? { data: frame.data, key: false } : frame;
+	}
+
+	#pull(): void {
+		this.#pulls++;
+		if (this.#pulls > this.#muteAfter) return;
+		if (this.#pullMs > 0) {
+			const cost = this.#pullMs * Math.max(1, this.#channels.length);
+			this.#busyUntil = Math.max(this.#busyUntil, performance.now()) + cost;
+		}
+		this.#clock += (PULL_MS * this.#rate) / NORMAL_RATE;
 		while (this.#channels.length > 0 && this.#nextFrame <= this.#clock) {
 			const ms = Math.round(this.#nextFrame);
 			const index = Math.round(ms / FRAME_MS);
+			const thinned = ms < this.#thinUntil;
+			if (thinned && (index % KEY_EVERY) % THIN_EVERY !== 0) {
+				this.#nextFrame += FRAME_MS;
+				continue;
+			}
 			for (const channel of this.#channels) {
-				const frame =
-					channel === MOVING_CHANNEL
-						? movingFrame(this.#clips.moving, ms, index)
-						: clips[index % clips.length];
+				const frame = this.#frame(channel, ms, index, thinned);
 				if (!frame || !hasFrame(channel, ms) || !this.#sends(channel, frame, ms)) continue;
 				const head = Buffer.alloc(16);
 				head.writeUInt32BE(ms, 0);
@@ -247,12 +338,17 @@ class Session {
 			}
 			this.#nextFrame += FRAME_MS;
 		}
+		if (this.#pulls % this.#answerEvery !== 0) return;
 		const status = words(0, 20260101, Math.round(this.#clock), 1000, 0);
 		this.#send(REPLAY, Code.pull, status);
 	}
 }
 
-export async function startFakeRecorder(clipDir: string, port = 0): Promise<Server> {
+export async function startFakeRecorder(
+	clipDir: string,
+	port = 0,
+	options: FakeOptions = {},
+): Promise<Server> {
 	const read = async (name: string) =>
 		framesOf(Buffer.from(await Bun.file(join(clipDir, name)).arrayBuffer()));
 	const clips = {
@@ -260,13 +356,15 @@ export async function startFakeRecorder(clipDir: string, port = 0): Promise<Serv
 		sub: await read("clip-sub.h264"),
 		moving: await read("clip-moving.h264"),
 	};
-	const server = createServer((socket) => new Session(socket, clips));
+	const server = createServer((socket) => new Session(socket, clips, options));
 	await new Promise<void>((resolve) => server.listen(port, "0.0.0.0", resolve));
 	return server;
 }
 
 if (import.meta.main) {
 	const port = Number(process.argv[2] ?? 8780);
-	await startFakeRecorder(process.env.CAMWALL_CLIPS ?? "demo", port);
+	// A quarter of a millisecond for each channel puts a wall of sixteen at four times real time.
+	const pullMs = Number(process.env.CAMWALL_FAKE_PULL_MS ?? 0.25);
+	await startFakeRecorder(process.env.CAMWALL_CLIPS ?? "demo", port, { pullMs });
 	console.log(`fake recorder on ${port}`);
 }
