@@ -35,6 +35,8 @@ type Listener = {
 type Range = [number, number];
 
 const WATCH_MS = 200;
+/** The server hears how much video has arrived at most this often. */
+const GOT_MS = 50;
 /** A blip this short between two appends is not worth a message on the picture. */
 const STALL_WATCHES = 3;
 /** Seconds. The decoder keeps up to 16 frames back, which is about one second at 15 fps. */
@@ -138,6 +140,12 @@ export class ReplayPlayer {
 	#covered = "";
 	/** The cameras the server last heard about, as `track:camera` pairs. */
 	#announced = "";
+	/** Bytes of video received since the last seek was answered. */
+	#got = 0;
+	/** Seeks the server has answered on this socket. */
+	#seeks = 0;
+	#gotSaid = 0;
+	#gotTimer: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(listener: Listener, rate: ReplayRate = 1) {
 		this.#listener = listener;
@@ -210,6 +218,7 @@ export class ReplayPlayer {
 		this.#stopped = true;
 		clearInterval(this.#timer);
 		clearTimeout(this.#stepCheck);
+		clearTimeout(this.#gotTimer);
 		const socket = this.#socket;
 		this.#socket = null;
 		socket?.close();
@@ -429,13 +438,36 @@ export class ReplayPlayer {
 		if (this.#socket?.readyState === WebSocket.OPEN) this.#socket.send(JSON.stringify(command));
 	}
 
+	/**
+	 * Tells the server how much video has arrived, so it sends only a little more than that. What
+	 * is on its way has to arrive before the answer to a seek can, however old it is by then.
+	 */
+	#tell(): void {
+		if (this.#gotTimer !== undefined) return;
+		const send = () => {
+			this.#gotTimer = undefined;
+			// The count starts again when the seek is answered, and the server's with it.
+			if (this.#discarding) return;
+			this.#gotSaid = performance.now();
+			this.#say({ type: "got", bytes: this.#got, seeks: this.#seeks });
+		};
+		const wait = GOT_MS - (performance.now() - this.#gotSaid);
+		if (wait <= 0) send();
+		else this.#gotTimer = setTimeout(send, wait);
+	}
+
 	#connect(url: string): void {
 		const socket = new WebSocket(url);
 		socket.binaryType = "arraybuffer";
 		this.#socket = socket;
+		this.#got = 0;
+		this.#seeks = 0;
 
 		// Cameras that changed while the socket was opening go with its first words.
-		socket.onopen = () => this.#announce();
+		socket.onopen = () => {
+			this.#announce();
+			this.#say({ type: "got", bytes: this.#got, seeks: this.#seeks });
+		};
 
 		socket.onmessage = (event: MessageEvent<string | ArrayBuffer>) => {
 			if (this.#socket !== socket) return;
@@ -443,6 +475,9 @@ export class ReplayPlayer {
 				this.#event(event.data);
 				return;
 			}
+			// Every picture counts, wanted or not, less the byte that names its track.
+			this.#got += event.data.byteLength - 1;
+			this.#tell();
 			if (this.#discarding) return;
 			const data = new Uint8Array(event.data);
 			const track = this.#tracks.get(data[0] ?? -1);
@@ -491,6 +526,8 @@ export class ReplayPlayer {
 			}
 			case "seeked":
 				this.#discarding = false;
+				this.#got = 0;
+				this.#seeks++;
 				break;
 			case "end":
 				this.#ended = true;
@@ -727,6 +764,10 @@ export class ReplayPlayer {
 		const leader = this.#lead()?.video ?? video;
 		if (this.#ended && time >= end - (margin ?? 0.15)) {
 			for (const track of this.#tracks.values()) track.video.pause();
+			// The playhead may have been caught a picture or two short of the end. The footage
+			// ends on its last picture, and a step back from here counts from that one.
+			const last = lead.frames.at(-1);
+			if (last !== undefined && last > time * 1000) this.#show((last + INTO_FRAME_MS) / 1000);
 			this.#set("ended");
 		} else if (leader.readyState >= 3 && !leader.paused) {
 			this.#stalls = 0;

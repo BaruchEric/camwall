@@ -28,6 +28,8 @@ const FRAME_MS = 1000 / 15;
 const KEY_EVERY = 15;
 /** After a seek only every fourth picture comes, up to the next key frame. */
 const THIN_EVERY = 4;
+/** Staggered, each channel's key frames come this many pictures after the channel before's. */
+const STAGGER_FRAMES = 4;
 /** From this rate up the recorder sends key frames only, and at the higher one it skips some. */
 const KEYS_ONLY_RATE = 8000;
 const FEW_KEYS_RATE = 64_000;
@@ -55,6 +57,11 @@ export type FakeOptions = {
 	answerEvery?: number;
 	/** Says nothing more after this many pulls, as a recorder that has hung does. */
 	muteAfter?: number;
+	/**
+	 * Each channel's key frames fall at moments of their own, as the real recorder's do, which
+	 * makes a wall's video an even flow. Off, every channel's fall on the whole second.
+	 */
+	stagger?: boolean;
 };
 
 /**
@@ -152,6 +159,7 @@ class Session {
 	#thin: boolean;
 	#answerEvery: number;
 	#muteAfter: number;
+	#stagger: boolean;
 	#pulls = 0;
 	#reader = new MessageReader();
 	/** Messages not looked at yet, while a pull takes its time. */
@@ -175,6 +183,7 @@ class Session {
 			thin = true,
 			answerEvery = 1,
 			muteAfter = Number.POSITIVE_INFINITY,
+			stagger = false,
 		} = options;
 		this.#socket = socket;
 		this.#clips = clips;
@@ -182,6 +191,7 @@ class Session {
 		this.#thin = thin;
 		this.#answerEvery = answerEvery;
 		this.#muteAfter = muteAfter;
+		this.#stagger = stagger;
 		socket.on("data", (chunk) => {
 			for (const message of this.#reader.push(Buffer.from(chunk))) {
 				if (this.#pullMs > 0) this.#waiting.push(message);
@@ -305,8 +315,9 @@ class Session {
 	#frame(channel: number, ms: number, index: number, thinned: boolean): FakeFrame | undefined {
 		if (channel === MOVING_CHANNEL) return movingFrame(this.#clips.moving, ms, index);
 		const clips = this.#clips[this.#quality];
-		const into = index % KEY_EVERY;
-		const frame = clips[(thinned ? index - into : index) % clips.length];
+		const at = this.#stagger ? index + channel * STAGGER_FRAMES : index;
+		const into = at % KEY_EVERY;
+		const frame = clips[(thinned ? at - into : at) % clips.length];
 		return frame && thinned && into > 0 ? { data: frame.data, key: false } : frame;
 	}
 

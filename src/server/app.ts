@@ -9,7 +9,13 @@ import { log } from "@/server/log";
 import { type Login, signedOut } from "@/server/login";
 import { readMotion } from "@/server/motion";
 import { discover } from "@/server/onvif";
-import { type RecorderPart, type ReplayChannel, ReplayMux } from "@/server/replay";
+import {
+	InFlight,
+	MAX_QUEUED_BYTES,
+	type RecorderPart,
+	type ReplayChannel,
+	ReplayMux,
+} from "@/server/replay";
 import { readStills } from "@/server/stills";
 import type { Store } from "@/server/store";
 import {
@@ -95,6 +101,7 @@ type ReplaySocket = {
 	parts: RecorderPart[];
 	play: { quality: Quality; day: string; ms: number };
 	session: ReplayMux | null;
+	flight: InFlight | null;
 };
 
 export type SocketData = LiveSocket | ReplaySocket;
@@ -620,6 +627,7 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 			parts: toParts(sources),
 			play: { quality: quality.data, day: day.data, ms },
 			session: null,
+			flight: null,
 		};
 		return server.upgrade(request, { data }) ? undefined : problem("Upgrade failed", 400);
 	}
@@ -637,18 +645,24 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 	}
 
 	function openReplaySocket(ws: ServerWebSocket<SocketData>, data: ReplaySocket): void {
+		const flight = new InFlight();
 		const session = new ReplayMux(data.parts, data.play, {
-			event: (event) => ws.send(JSON.stringify(event)),
+			event: (event) => {
+				if (event.type === "seeked") flight.answered();
+				ws.send(JSON.stringify(event));
+			},
 			bytes: (track, bytes) => {
 				const tagged = new Uint8Array(bytes.length + 1);
 				tagged[0] = track;
 				tagged.set(bytes, 1);
+				flight.sent(bytes.length);
 				ws.sendBinary(tagged);
 			},
-			queued: () => ws.getBufferedAmount(),
+			room: () => (ws.getBufferedAmount() > MAX_QUEUED_BYTES ? 0 : flight.room),
 			close: () => ws.close(),
 		});
 		data.session = session;
+		data.flight = flight;
 		void session.start();
 	}
 
@@ -662,6 +676,10 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 		}
 		const command = ReplayCommand.safeParse(parsed);
 		if (!command.success) return;
+		if (command.data.type === "got") {
+			data.flight?.got(command.data.bytes, command.data.seeks);
+			return;
+		}
 		if (command.data.type !== "tracks") {
 			data.session?.handle(command.data);
 			return;

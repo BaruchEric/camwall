@@ -309,6 +309,14 @@ const TrackId = z.number().int().min(0).max(MAX_TRACK_ID);
 export const ReplayCommand = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("seek"), ms: DayMs }),
 	z.object({ type: z.literal("at"), ms: DayMs }),
+	// How much video has arrived since the last seek was answered, so the server can tell how
+	// much is still on its way. `seeks` is how many answers the viewer has had on this socket,
+	// which tells a report apart from one that was sent before the latest.
+	z.object({
+		type: z.literal("got"),
+		bytes: z.number().int().min(0),
+		seeks: z.number().int().min(0),
+	}),
 	z.object({ type: z.literal("rate"), value: z.union(REPLAY_RATES.map((n) => z.literal(n))) }),
 	z.object({
 		type: z.literal("tracks"),

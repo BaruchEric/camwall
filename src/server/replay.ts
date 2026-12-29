@@ -55,7 +55,20 @@ const SILENT_TICKS = 8000 / TICK_MS;
  * pulls are written off, so an answer that never comes cannot stop the asking for good.
  */
 const SHUT_TICKS = 3000 / TICK_MS;
-const MAX_QUEUED_BYTES = 8 * 1024 * 1024;
+/** The most the server's own socket may hold for a viewer. */
+export const MAX_QUEUED_BYTES = 8 * 1024 * 1024;
+/** Video a viewer may have on its way, however slowly it takes it in. */
+export const MIN_FLIGHT_BYTES = 128 * 1024;
+/**
+ * A viewer may have this long a run of video waiting in front of it, at the rate it takes it in.
+ * The answer to a seek comes down the same socket after all of it, so this is about how long a
+ * seek waits on a link too slow to keep up.
+ */
+export const FLIGHT_MS = 300;
+/** The viewer's rate is read from this long a run of its reports. */
+const RATE_WINDOW_MS = 500;
+/** The size of one pull's video is a running mean over about this many pulls. */
+const PER_PULL_SPAN = 32;
 const SPANS_REFRESH_MS = 10_000;
 export const FALLBACK_FRAME_MS = 67;
 /** Longer than any frame gap within one recording, so this marks a jump. */
@@ -65,8 +78,8 @@ export type ReplayOutput = {
 	event: (event: ReplayEvent) => void;
 	/** Video for one track: the place its camera holds in the viewer's list. */
 	bytes: (track: number, data: Uint8Array) => void;
-	/** Bytes still waiting to reach the viewer. */
-	queued: () => number;
+	/** Bytes of video the viewer can be sent now. At nothing the recorder is asked for no more. */
+	room: () => number;
 	close: () => void;
 };
 
@@ -82,7 +95,77 @@ export type ReplayRequest = {
 };
 
 /** What a session hears from its viewer. A change of cameras goes through `setChannels`. */
-type PlayCommand = Exclude<ReplayCommand, { type: "tracks" }>;
+type PlayCommand = Exclude<ReplayCommand, { type: "tracks" | "got" }>;
+
+/**
+ * Video sent to a viewer and not yet reported as received. The socket's own count stops at the
+ * first proxy, which takes megabytes in before it pushes back, so the viewer says what it has
+ * got. Both ends count from nothing again each time a seek is answered.
+ */
+export class InFlight {
+	#sent = 0;
+	#got = 0;
+	#reports = false;
+	/** Seeks answered so far. A report that counts fewer is from before the last. */
+	#seeks = 0;
+	/** Bytes a second the viewer has lately taken in. */
+	#rate = 0;
+	#marks: { at: number; got: number }[] = [];
+	/** When video went out, as the count sent by then, kept until the viewer reports it. */
+	#log: { at: number; sent: number }[] = [];
+	/** Milliseconds. The quickest a report has come back for the video it reports. */
+	#least = Number.POSITIVE_INFINITY;
+
+	sent(bytes: number, now = performance.now()): void {
+		this.#sent += bytes;
+		const last = this.#log.at(-1);
+		// One entry is enough until the reports start, and for a viewer that never sends any.
+		if (last && (now - last.at < 1 || !this.#reports)) last.sent = this.#sent;
+		else this.#log.push({ at: now, sent: this.#sent });
+	}
+
+	got(bytes: number, seeks: number, now = performance.now()): void {
+		this.#reports = true;
+		if (seeks !== this.#seeks) return;
+		const more = bytes > this.#got;
+		this.#got = bytes;
+		const log = this.#log;
+		let reported = 0;
+		while (reported < log.length && (log[reported]?.sent ?? 0) < bytes) reported++;
+		const newest = log[reported];
+		if (newest && more) this.#least = Math.min(this.#least, now - newest.at);
+		log.splice(0, newest?.sent === bytes ? reported + 1 : reported);
+		const marks = this.#marks;
+		marks.push({ at: now, got: bytes });
+		while (marks.length > 2 && now - (marks[1]?.at ?? now) >= RATE_WINDOW_MS) marks.shift();
+		const first = marks[0];
+		if (first && now - first.at >= RATE_WINDOW_MS / 2) {
+			this.#rate = ((bytes - first.got) * 1000) / (now - first.at);
+		}
+	}
+
+	/** The rate and the round trip stay: the link is the same one after a seek. */
+	answered(): void {
+		this.#seeks++;
+		this.#sent = 0;
+		this.#got = 0;
+		this.#marks.length = 0;
+		this.#log.length = 0;
+	}
+
+	/**
+	 * Bytes the viewer can be sent now. It may have on its way what it takes in over the link's
+	 * round trip and `FLIGHT_MS` more, so a fast or a far link is not held back, and a slow one
+	 * has that long a wait in front of the answer to a seek. Without limit for a viewer that
+	 * sends no reports: a page loaded before there were any.
+	 */
+	get room(): number {
+		if (!this.#reports) return Number.POSITIVE_INFINITY;
+		const span = FLIGHT_MS + (Number.isFinite(this.#least) ? this.#least : 0);
+		const most = Math.max(MIN_FLIGHT_BYTES, (this.#rate * span) / 1000);
+		return Math.max(0, most - (this.#sent - this.#got));
+	}
+}
 
 /** Where playback should go from `clock`. Null means nothing is recorded after it. */
 export function nextRecorded(spans: readonly Span[], clock: number): number | null {
@@ -144,6 +227,10 @@ export class ReplaySession {
 	#silent = 0;
 	/** Ticks that could not ask, with no pull answered since the last of them. */
 	#shut = 0;
+	/** Bytes of video one pull brings, as a running mean. Nothing until a pull is answered. */
+	#perPull = 0;
+	/** Bytes sent to the viewer since the last answer to a pull. */
+	#pulled = 0;
 	/** The newest frame from any channel since the last move. */
 	#lastFrameMs: number | null = null;
 	#moving = false;
@@ -302,6 +389,7 @@ export class ReplaySession {
 		this.#owed = 0;
 		this.#silent = 0;
 		this.#shut = 0;
+		this.#pulled = 0;
 		if (announce) this.#out.event({ type: "seeked", ms });
 		const queued = this.#queuedMove;
 		this.#queuedMove = null;
@@ -316,6 +404,11 @@ export class ReplaySession {
 			if (this.#moving) return;
 			this.#owed = Math.max(0, this.#owed - 1);
 			this.#clock = parseStatus(message.body).ms;
+			this.#perPull =
+				this.#perPull > 0
+					? this.#perPull + (this.#pulled - this.#perPull) / PER_PULL_SPAN
+					: this.#pulled;
+			this.#pulled = 0;
 			return;
 		}
 		const frame = parseVideo(message);
@@ -364,6 +457,7 @@ export class ReplaySession {
 			data: frame.data,
 		});
 		for (const track of channel.tracks) this.#out.bytes(track, data);
+		this.#pulled += data.length * channel.tracks.length;
 	}
 
 	/**
@@ -406,7 +500,8 @@ export class ReplaySession {
 	#tick(): void {
 		const connection = this.#connection;
 		if (!connection || this.#moving || this.#ended) return;
-		if (this.#out.queued() > MAX_QUEUED_BYTES) return;
+		const room = this.#out.room();
+		if (room <= 0) return;
 		if (this.#clock >= DAY_MS - 1) {
 			this.#finish();
 			return;
@@ -425,8 +520,11 @@ export class ReplaySession {
 			this.#owed = 0;
 			this.#shut = 0;
 		}
+		// What the pulls already asked for will bring counts against the viewer's room. One pull
+		// always goes when none is owed, so a picture bigger than the room cannot stop the asking.
+		const fits = this.#perPull > 0 ? Math.floor(room / this.#perPull) - this.#owed : PULLS;
 		// A recorder that has fallen behind gets only as many pulls as it has answered.
-		const pulls = Math.min(PULLS, MAX_OWED - this.#owed);
+		const pulls = Math.min(PULLS, MAX_OWED - this.#owed, Math.max(fits, this.#owed > 0 ? 0 : 1));
 		this.#stuck = this.#clock === this.#lastClock ? this.#stuck + pulls : 0;
 		this.#lastClock = this.#clock;
 		if (this.#stuck >= STUCK_PULLS) {

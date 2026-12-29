@@ -1,6 +1,7 @@
 // Steps through footage one picture at a time and plays it in slow motion, on the demo stack.
 //   CAMWALL_BROWSER=webkit runs it in Safari's engine instead of Chrome.
 import { mkdirSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { chromium, webkit } from "playwright-core";
 
@@ -30,12 +31,15 @@ await page.addInitScript(() => {
 		return buffer;
 	};
 });
-/** When the server last said a seek was done, to time one. */
+/** When the server last said a seek was done, to time one, and where that seek went. */
 let seekedAt = 0;
+let seekedMs = 0;
 page.on("websocket", (socket) => {
 	if (!socket.url().includes("/ws/replay")) return;
 	socket.on("framereceived", ({ payload }) => {
-		if (typeof payload === "string" && payload.includes('"seeked"')) seekedAt = Date.now();
+		if (typeof payload !== "string" || !payload.includes('"seeked"')) return;
+		seekedAt = Date.now();
+		seekedMs = JSON.parse(payload).ms;
 	});
 });
 
@@ -188,10 +192,11 @@ await page.waitForFunction(
 	undefined,
 	{ timeout: 40_000 },
 );
-// The notice comes up a moment before the picture stops, on its last one or a little past it.
+// The picture holds on the last one, or a little past it where the playhead ran on.
 await page.waitForFunction(() => {
 	const video = document.querySelector(".replay-picture video");
-	return video.currentTime >= video.buffered.end(video.buffered.length - 1) - 1 / 15;
+	const end = video.buffered.end(video.buffered.length - 1);
+	return video.paused && !video.seeking && video.currentTime >= end - 0.07;
 });
 // So count from the video's end.
 const end = await page.evaluate(() => {
@@ -443,6 +448,80 @@ check(
 		Math.abs(wallMoved - wallSteps / 15) < 0.01,
 	`${wallSteps} steps, ${ms(wallMoved)} back, ${wallBack.length} tiles`,
 );
+
+// A real install sits behind a proxy and a link that carry less than the server can send. The
+// proxy takes megabytes in at once, so the server's own socket never looks full, and the answer
+// to a seek comes after all of them. This one lets 450 KB a second through, a little more than
+// the wall plays at.
+const slowLink = createServer((viewer) => {
+	const target = new URL(base);
+	const server = connect(Number(target.port), target.hostname);
+	viewer.pipe(server);
+	const waiting = [];
+	server.on("data", (chunk) => waiting.push(chunk));
+	const timer = setInterval(() => {
+		let room = 4500;
+		while (room > 0 && waiting.length > 0) {
+			const chunk = waiting[0];
+			viewer.write(chunk.subarray(0, room));
+			if (chunk.length > room) waiting[0] = chunk.subarray(room);
+			else waiting.shift();
+			room -= chunk.length;
+		}
+	}, 10);
+	const close = () => {
+		clearInterval(timer);
+		viewer.destroy();
+		server.destroy();
+	};
+	for (const socket of [viewer, server]) socket.on("close", close).on("error", close);
+});
+await new Promise((resolve) => slowLink.listen(0, "127.0.0.1", resolve));
+await page.goto(`http://127.0.0.1:${slowLink.address().port}/?view=all&replay=&at=${day}T12:05:00`);
+await page.waitForFunction(
+	() =>
+		[...document.querySelectorAll(".replay-tile video")].filter(
+			(video) => video.readyState >= 3 && !video.paused && !video.seeking,
+		).length >= 4,
+	undefined,
+	{ timeout: 60_000 },
+);
+await page.waitForTimeout(3000);
+await page.keyboard.press("ArrowRight");
+// Long enough for the server to have sent the six seconds it keeps ahead.
+await page.waitForTimeout(1500);
+const askedSlow = Date.now();
+await page.keyboard.press("ArrowRight");
+for (let i = 0; i < 400 && seekedAt < askedSlow; i++) await page.waitForTimeout(20);
+check(
+	"a seek through a slow link waits behind a third of a second of video, not all that was sent",
+	seekedAt >= askedSlow && seekedAt - askedSlow < 1200,
+	`${seekedAt - askedSlow} ms`,
+);
+// Playing video from the new spot. A tile still says it is ready for a moment after its old
+// video has gone.
+await page.waitForFunction(
+	(from) =>
+		[...document.querySelectorAll(".replay-tile video")].filter(
+			(video) =>
+				video.readyState >= 3 &&
+				!video.paused &&
+				!video.seeking &&
+				video.buffered.length > 0 &&
+				video.currentTime >= from,
+		).length >= 4,
+	seekedMs / 1000 - 2,
+	{ timeout: 60_000 },
+);
+const linkFrom = await lead();
+await page.waitForTimeout(3000);
+const linkPlayed = (await lead()) - linkFrom;
+check(
+	"and the wall plays on at full speed",
+	linkPlayed > 2.7 && linkPlayed < 3.3,
+	`${linkPlayed.toFixed(2)} s in 3`,
+);
+slowLink.close();
 
 // On a phone the list of speeds opens inside the screen.
 await open("gate", "10:00:00");

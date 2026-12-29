@@ -8,6 +8,7 @@ import { createApp, originAllowed, type SocketData } from "@/server/app";
 import { startFakeRecorder } from "@/server/dvr/fake";
 import { Go2rtc } from "@/server/go2rtc";
 import { Login } from "@/server/login";
+import { MIN_FLIGHT_BYTES } from "@/server/replay";
 import { Store } from "@/server/store";
 import { CameraId, MotionLine } from "@/shared/schema";
 
@@ -369,6 +370,52 @@ describe("recorders", () => {
 		});
 		socket.close();
 		expect([...tagged].toSorted()).toEqual([0, 1]);
+	});
+
+	/** A viewer of eight pictures in HD, 700 KB a second of footage and 4 MB for the six ahead. */
+	async function watchWall(onOpen: (socket: WebSocket) => void) {
+		const days = await (await fetch(`${base}/api/replay/days?cameras=yard`)).json();
+		const cameras = Array.from({ length: 8 }, () => "yard").join(",");
+		const query = `cameras=${cameras}&quality=main&day=${days.days.at(-1)}&ms=3600000`;
+		const socket = new WebSocket(`${base.replace("http", "ws")}/ws/replay?${query}`);
+		socket.binaryType = "arraybuffer";
+		const viewer = { socket, bytes: 0 };
+		socket.onopen = () => onOpen(socket);
+		socket.onmessage = (event: MessageEvent<string | ArrayBuffer>) => {
+			if (typeof event.data !== "string") viewer.bytes += event.data.byteLength - 1;
+		};
+		return viewer;
+	}
+
+	test("a viewer is sent only a little more video than it says has arrived", async () => {
+		const viewer = await watchWall((socket) => socket.send('{"type":"got","bytes":0,"seeks":0}'));
+		try {
+			await Bun.sleep(1500);
+			// The least a viewer is allowed, and the pulls that went before one was answered.
+			const first = viewer.bytes;
+			expect(first).toBeGreaterThan(MIN_FLIGHT_BYTES / 2);
+			expect(first).toBeLessThan(2_000_000);
+			await Bun.sleep(300);
+			expect(viewer.bytes).toBe(first);
+			viewer.socket.send(JSON.stringify({ type: "got", bytes: first, seeks: 0 }));
+			await Bun.sleep(1000);
+			// From here a pull has a size, so the most over is one pull of eight key frames.
+			const second = viewer.bytes - first;
+			expect(second).toBeGreaterThan(MIN_FLIGHT_BYTES / 2);
+			expect(second).toBeLessThan(MIN_FLIGHT_BYTES + 600_000);
+		} finally {
+			viewer.socket.close();
+		}
+	});
+
+	test("a page from before the reports still gets its six seconds ahead", async () => {
+		const viewer = await watchWall(() => undefined);
+		try {
+			for (let i = 0; i < 300 && viewer.bytes < 3_500_000; i++) await Bun.sleep(10);
+			expect(viewer.bytes).toBeGreaterThan(3_500_000);
+		} finally {
+			viewer.socket.close();
+		}
 	});
 
 	const clipOf = (query: string) => {

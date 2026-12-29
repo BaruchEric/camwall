@@ -23,7 +23,10 @@ import {
 	words,
 } from "@/server/dvr/protocol";
 import {
+	FLIGHT_MS,
+	InFlight,
 	MAX_OWED,
+	MIN_FLIGHT_BYTES,
 	nextRecorded,
 	ReplayMux,
 	type ReplayOutput,
@@ -215,7 +218,7 @@ describe("against a fake recorder", () => {
 				tracks.push(track);
 				sent.push(data);
 			},
-			queued: () => 0,
+			room: () => Number.POSITIVE_INFINITY,
 			close: () => undefined,
 		};
 		return { events, sent, tracks, out };
@@ -405,6 +408,49 @@ describe("against a fake recorder", () => {
 		}
 	});
 
+	test("a recorder is asked for no more video than the viewer has room for", async () => {
+		// Two milliseconds a pull for each of eight cameras is about as fast as the footage ran,
+		// a twelfth of what a session would ask, so 48 pulls stay owed: 0.8 s of footage, and
+		// 570 KB of it in HD, on its way whatever the viewer's room.
+		const slow = await startFakeRecorder(clips, 0, { pullMs: 2, stagger: true });
+		const { port } = slow.address() as AddressInfo;
+		const most = 200_000;
+		let sent = 0;
+		let got = 0;
+		const out: ReplayOutput = {
+			event: () => undefined,
+			bytes: (_track, data) => {
+				sent += data.length;
+			},
+			room: () => Math.max(0, most - (sent - got)),
+			close: () => undefined,
+		};
+		const session = new ReplaySession(
+			{
+				address: { ...address, port },
+				channels: [1, 3, 4, 5, 6, 7, 8, 9].map((channel, track) => ({ channel, tracks: [track] })),
+				quality: "main",
+				day: today(),
+				ms: 3_600_000,
+			},
+			out,
+		);
+		try {
+			await session.start();
+			// The first pulls go out before one is answered, with nothing to size them by.
+			await Bun.sleep(1000);
+			got = sent;
+			const from = sent;
+			await Bun.sleep(1200);
+			expect(sent - from).toBeGreaterThan(most / 2);
+			// Over by a moment's pictures at most, one of them a key frame.
+			expect(sent - from).toBeLessThan(most + 150_000);
+		} finally {
+			session.stop();
+			slow.close();
+		}
+	});
+
 	test("pulls a recorder never answers do not stop the asking for good", async () => {
 		// Half the answers missing fills the 48 it may owe within 96 pulls, a second and a half
 		// of footage. More than that can only come once those are written off.
@@ -457,6 +503,110 @@ describe("against a fake recorder", () => {
 	});
 });
 
+describe("video on its way to a viewer", () => {
+	test("leaves room for the least, less what was sent and not reported", () => {
+		const flight = new InFlight();
+		flight.got(0, 0, 0);
+		expect(flight.room).toBe(MIN_FLIGHT_BYTES);
+		flight.sent(50_000, 1);
+		flight.sent(10_000, 2);
+		expect(flight.room).toBe(MIN_FLIGHT_BYTES - 60_000);
+		flight.got(40_000, 0, 10);
+		expect(flight.room).toBe(MIN_FLIGHT_BYTES - 20_000);
+		flight.sent(MIN_FLIGHT_BYTES, 11);
+		expect(flight.room).toBe(0);
+	});
+
+	test("starts from nothing when a seek is answered", () => {
+		const flight = new InFlight();
+		flight.got(0, 0, 0);
+		flight.sent(MIN_FLIGHT_BYTES, 1);
+		flight.answered();
+		expect(flight.room).toBe(MIN_FLIGHT_BYTES);
+	});
+
+	test("a report sent before the viewer heard of the answer counts for nothing", () => {
+		const flight = new InFlight();
+		flight.got(0, 0, 0);
+		flight.sent(900_000, 1);
+		flight.answered();
+		flight.sent(50_000, 2);
+		flight.got(40_000, 0, 20);
+		expect(flight.room).toBe(MIN_FLIGHT_BYTES - 50_000);
+		flight.got(30_000, 1, 70);
+		expect(flight.room).toBe(MIN_FLIGHT_BYTES - 20_000);
+	});
+
+	/**
+	 * A server that sends at `rate` bytes a second for three seconds, every 10 ms, to a viewer
+	 * whose reports of it come back `tripMs` later, 50 ms apart.
+	 */
+	function steady(rate: number, tripMs: number): InFlight {
+		const flight = new InFlight();
+		flight.got(0, 0, 0);
+		const each = rate / 100;
+		for (let now = 10; now <= 3000; now += 10) {
+			flight.sent(each, now);
+			if (now % 50 === 0 && now > tripMs) flight.got(((now - tripMs) / 10) * each, 0, now);
+		}
+		return flight;
+	}
+
+	test("a viewer that takes video in fast is allowed more on its way", () => {
+		// What a fixed limit would cost: a wall in HD on a fast link could not keep up.
+		const flight = steady(8_000_000, 10);
+		expect(flight.room).toBeGreaterThan((8_000_000 * FLIGHT_MS) / 1000 - 100_000);
+	});
+
+	test("a slow viewer is held to the least", () => {
+		expect(steady(200_000, 10).room).toBeLessThanOrEqual(MIN_FLIGHT_BYTES);
+	});
+
+	test("a link with a long way round still has room, for what is on that way", () => {
+		// Half a second there and back holds a megabyte at this rate before a report can say so.
+		const flight = steady(2_000_000, 500);
+		expect(flight.room).toBeGreaterThan((2_000_000 * FLIGHT_MS) / 1000 - 150_000);
+		expect(flight.room).toBeLessThan((2_000_000 * FLIGHT_MS) / 1000 + 150_000);
+	});
+
+	test("the rate outlasts a seek, on the same link", () => {
+		const flight = steady(8_000_000, 10);
+		flight.answered();
+		expect(flight.room).toBeGreaterThan(MIN_FLIGHT_BYTES * 4);
+	});
+
+	test("video sent before the reports began does not pass for a short way round", () => {
+		// Half a second there and back. Two megabytes leave before the viewer's first word, and
+		// its reports of them come in as newer video goes out. Taken for reports of the newer
+		// video, they would put the round trip at 40 ms and leave no room on a link this far.
+		const flight = new InFlight();
+		const early = 2_000_000;
+		flight.sent(early, 0);
+		flight.got(0, 0, 250);
+		flight.got(early * 0.5, 0, 600);
+		flight.got(early * 0.95, 0, 700);
+		flight.sent(20_000, 701);
+		flight.got(early * 0.98, 0, 740);
+		flight.got(early, 0, 760);
+		const each = 20_000;
+		for (let now = 810; now <= 3800; now += 10) {
+			flight.sent(each, now);
+			if (now % 50 === 0 && now > 1300) {
+				flight.got(early + 20_000 + ((now - 1300) / 10) * each, 0, now);
+			}
+		}
+		expect(flight.room).toBeGreaterThan((2_000_000 * FLIGHT_MS) / 1000 - 150_000);
+	});
+
+	test("is without limit until the viewer reports", () => {
+		const flight = new InFlight();
+		flight.sent(5_000_000, 0);
+		expect(flight.room).toBe(Number.POSITIVE_INFINITY);
+		flight.got(0, 0, 100);
+		expect(flight.room).toBe(0);
+	});
+});
+
 describe("two recorders behind one viewer", () => {
 	let first: Server;
 	let second: Server;
@@ -489,7 +639,7 @@ describe("two recorders behind one viewer", () => {
 		const out: ReplayOutput = {
 			event: (event) => events.push(event.type),
 			bytes: (track) => tracks.add(track),
-			queued: () => 0,
+			room: () => Number.POSITIVE_INFINITY,
 			close: () => undefined,
 		};
 		return { events, tracks, out };
