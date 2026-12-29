@@ -120,6 +120,8 @@ export function useMenuTriggers({
 			release();
 			selectedBefore = hasSelection();
 			if (event.pointerType !== "touch" || !(event.target instanceof Element)) return;
+			// A second finger is a pinch, not a hold.
+			if (!event.isPrimary) return;
 			const element = event.target;
 			if (element.closest(`.ctx, ${FIELDS}`)) return;
 			const { clientX: x, clientY: y } = event;

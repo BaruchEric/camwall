@@ -172,6 +172,24 @@ export const ReplayDays = z.object({ days: z.array(Day) });
 export const ReplaySpans = z.object({ spans: z.array(z.tuple([DayMs, DayMs])) });
 export type Span = z.infer<typeof ReplaySpans>["spans"][number];
 
+/** A clip is built in memory before it is sent, so its length has a limit. */
+export const MAX_CLIP_MS = 5 * 60_000;
+
+export const ClipRequest = z
+	.object({
+		camera: CameraId,
+		day: Day,
+		from: z.coerce.number().pipe(DayMs),
+		to: z.coerce.number().pipe(DayMs),
+		quality: Quality,
+	})
+	.refine(({ from, to }) => to > from, "A clip has to end after it starts")
+	.refine(({ from, to }) => to - from <= MAX_CLIP_MS, "A clip can be 5 minutes at most");
+export type ClipRequest = z.infer<typeof ClipRequest>;
+
+/** How long the finished clip runs, which gaps in the footage can make shorter than asked. */
+export const CLIP_LENGTH_HEADER = "X-Clip-Ms";
+
 /**
  * One replay socket carries several cameras, at most this many at once. Each binary message
  * starts with its track, one byte, and a socket never gives the same track to two cameras.

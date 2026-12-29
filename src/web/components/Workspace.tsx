@@ -21,6 +21,7 @@ import { type Mode, TopBar } from "@/web/components/TopBar";
 import { Dialog } from "@/web/components/ui";
 import { type Fit, Wall } from "@/web/components/Wall";
 import { api } from "@/web/lib/api";
+import { clipState, useClip } from "@/web/lib/clip";
 import { readPref, useMedia, writePref } from "@/web/lib/hooks";
 import type { MenuSpec, ReplayMenu, TileCell } from "@/web/lib/menus";
 import { canCopyImage, copySnapshot, copyText, saveSnapshot } from "@/web/lib/snapshot";
@@ -55,6 +56,7 @@ const SHORTCUTS: { title: string; keys: [string, string][] }[] = [
 			["Delete", "Clear the selected tile"],
 			["[ and ]", "Previous and next page"],
 			["T", "Start or stop the tour"],
+			["+, - and 0", "Zoom in and out in full view, and back to the whole picture"],
 		],
 	},
 	{
@@ -65,6 +67,8 @@ const SHORTCUTS: { title: string; keys: [string, string][] }[] = [
 			["Enter or double click", "Open the selected tile in full view, same moment"],
 			["[ and ]", "Previous and next page, or in full view the camera, same moment"],
 			["S", "Save a snapshot of the selected tile"],
+			["I and O", "Start and end a clip at this moment"],
+			["+, - and 0", "Zoom in and out in full view, and back to the whole picture"],
 			["Esc", "From full view back to the wall, from the wall back to live"],
 			["P", "Back to live"],
 		],
@@ -161,6 +165,7 @@ export function Workspace({
 	const [dragging, setDragging] = useState<string | null>(null);
 	const [menu, setMenu] = useState<OpenMenu | null>(null);
 	const [toast, setToast] = useState<string | null>(null);
+	const clip = useClip(setToast);
 	const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
 	const [restarts, setRestarts] = useState<ReadonlyMap<CameraId, number>>(new Map());
 	const [isFullscreen, setIsFullscreen] = useState(false);
@@ -303,7 +308,8 @@ export function Workspace({
 		(index: number) => {
 			const camera = index === FULL_TILE ? wall.focused : wall.slots[index];
 			const video = tileVideo(index);
-			if (camera && video) saveSnapshot({ video, name: cameras.get(camera)?.name ?? camera });
+			if (camera && video)
+				saveSnapshot({ video, name: cameras.get(camera)?.name ?? camera, at: null });
 		},
 		[wall.slots, wall.focused, cameras, tileVideo],
 	);
@@ -577,6 +583,8 @@ export function Workspace({
 	const replayMenu = (): ReplayMenu => {
 		const controls = () => replayControls.current;
 		const video = (camera: CameraId) => controls()?.video(camera) ?? null;
+		const marked = clip.marks?.day === momentNow()?.day ? clip.marks : null;
+		const ready = marked && clipState(marked);
 		return {
 			camera: replayCamera,
 			cameras: stepCameras.map((c) => c.id),
@@ -588,6 +596,7 @@ export function Workspace({
 					rate: 1,
 					quality: replayCamera ? "main" : "auto",
 				},
+			clip: { text: ready?.ready ? ready.text : null, saving: clip.saving },
 			hasFrame: (camera) => (video(camera)?.videoWidth ?? 0) > 0,
 			run: {
 				toggle: () => controls()?.toggle(),
@@ -597,7 +606,8 @@ export function Workspace({
 				step: (delta) => controls()?.step(delta),
 				snapshot: (camera) => {
 					const element = video(camera);
-					if (element) saveSnapshot({ video: element, name: cameras.get(camera)?.name ?? camera });
+					const name = cameras.get(camera)?.name ?? camera;
+					if (element) saveSnapshot({ video: element, name, at: momentNow() });
 				},
 				copySnapshot: (camera) => {
 					const element = video(camera);
@@ -606,6 +616,12 @@ export function Workspace({
 					}
 				},
 				copyLink: copyMoment,
+				markClip: (end) => clip.mark(end, momentNow()),
+				saveClip: (camera) => {
+					const small = controls()?.status().quality === "sub";
+					const name = cameras.get(camera)?.name ?? camera;
+					clip.save({ id: camera, name }, small ? "sub" : "main");
+				},
 				open: (camera) => showReplay(camera),
 				close: () => (replayCamera ? showReplay(null) : leaveReplay()),
 				live: (camera) => {
@@ -769,6 +785,7 @@ export function Workspace({
 							camera={replayCamera}
 							cameras={stepCameras}
 							at={replayAt}
+							clip={clip}
 							controls={replayControls}
 							onCamera={(camera) => setPlayback({ camera })}
 							onClose={() => showReplay(null)}
@@ -780,6 +797,7 @@ export function Workspace({
 							fit={fit}
 							compact={compact}
 							at={replayAt}
+							clip={clip}
 							controls={replayControls}
 							onSelect={(index) => dispatch({ type: "select", index })}
 							onOpen={showReplay}

@@ -1,6 +1,7 @@
 import { join, normalize, sep } from "node:path";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import { z } from "zod";
+import { NothingRecorded, readClip } from "@/server/clip";
 import { mergeSpans, readChannelSpans, readDays, testRecorder } from "@/server/dvr/client";
 import { type Go2rtc, streamName } from "@/server/go2rtc";
 import { log } from "@/server/log";
@@ -11,6 +12,8 @@ import {
 	applyPatch,
 	type Camera,
 	CameraId,
+	CLIP_LENGTH_HEADER,
+	ClipRequest,
 	type Config,
 	DAY_MS,
 	Day,
@@ -31,6 +34,9 @@ import {
 
 /** A viewer this far behind gets dropped and reconnects at the live edge. */
 const MAX_BUFFERED = 8 * 1024 * 1024;
+
+/** Clips built at once. Each one holds its footage in memory and a recorder connection. */
+const MAX_CLIPS = 2;
 
 const CSP = [
 	"default-src 'self'",
@@ -137,11 +143,45 @@ const toParts = (sources: readonly RecorderChannels[]): RecorderPart[] =>
 
 function firstIssue(error: z.ZodError): string {
 	const issue = error.issues[0];
-	return issue ? `${issue.path.join(".")}: ${issue.message}` : "Invalid request";
+	if (!issue) return "Invalid request";
+	return issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message;
 }
 
 export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps) {
 	const root = normalize(staticDir);
+	let clips = 0;
+
+	async function clip(request: Request, server: Server<SocketData>, url: URL): Promise<Response> {
+		const asked = ClipRequest.safeParse(Object.fromEntries(url.searchParams));
+		if (!asked.success) return problem(firstIssue(asked.error), 400);
+		const { camera, ...stretch } = asked.data;
+		const source = replaySource(store.config, camera);
+		if (!source) return problem("That camera has no recordings", 404);
+		if (clips >= MAX_CLIPS) return problem("Other clips are being saved. Try again shortly.", 429);
+		clips++;
+		// Nothing is sent until the clip is whole, which the server would take for a dead request.
+		server.timeout(request, 0);
+		try {
+			const { parts, ms } = await readClip({
+				address: source.recorder,
+				channel: source.channel,
+				...stretch,
+				signal: request.signal,
+			});
+			return new Response(new Blob(parts), {
+				headers: {
+					"Content-Type": "video/mp4",
+					"Cache-Control": "no-store",
+					[CLIP_LENGTH_HEADER]: String(ms),
+				},
+			});
+		} catch (error) {
+			const message = error instanceof Error ? error.message : "The recorder did not answer";
+			return problem(message, error instanceof NothingRecorded ? 404 : 502);
+		} finally {
+			clips--;
+		}
+	}
 
 	async function serveStatic(pathname: string): Promise<Response> {
 		const path = normalize(join(root, pathname));
@@ -164,9 +204,11 @@ export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps)
 		});
 	}
 
-	async function api(request: Request, url: URL): Promise<Response> {
+	async function api(request: Request, server: Server<SocketData>, url: URL): Promise<Response> {
 		const { pathname } = url;
 		const route = `${request.method} ${pathname}`;
+
+		if (route === "GET /api/replay/clip") return clip(request, server, url);
 
 		if (route === "GET /api/state") return json(toPublic(store.config));
 
@@ -418,7 +460,7 @@ export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps)
 		if (isSocket) return upgrade(request, server, url);
 		if (pathname.startsWith("/api/")) {
 			try {
-				return await api(request, url);
+				return await api(request, server, url);
 			} catch (error) {
 				log.error("request failed", { pathname, error: String(error) });
 				return problem(error instanceof Error ? error.message : "Request failed", 400);

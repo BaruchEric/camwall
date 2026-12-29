@@ -11,8 +11,15 @@ import {
 import { MAIN_CAP, MAIN_MIN_WIDTH, type QualityChoice } from "@/shared/quality";
 import { type CameraId, MAX_REPLAY_TRACKS, type PublicCamera, type Quality } from "@/shared/schema";
 import type { ReplayControls } from "@/web/components/Replay";
-import { PlaybackNote, ReplayBar, Timeline, usePlaybackKeys } from "@/web/components/ReplayParts";
+import {
+	ClipBar,
+	PlaybackNote,
+	ReplayBar,
+	Timeline,
+	usePlaybackKeys,
+} from "@/web/components/ReplayParts";
 import { type Fit, gridStyle, useWallLayout } from "@/web/components/Wall";
+import type { ClipTool } from "@/web/lib/clip";
 import { useMedia, useSize } from "@/web/lib/hooks";
 import { usePlayback } from "@/web/lib/playback";
 import { saveSnapshot } from "@/web/lib/snapshot";
@@ -40,6 +47,7 @@ function ReplayTile({
 	onScreen,
 	onSelect,
 	onOpen,
+	onSnapshot,
 }: {
 	index: number;
 	camera: PublicCamera | null;
@@ -51,6 +59,7 @@ function ReplayTile({
 	onScreen: (index: number, on: boolean) => void;
 	onSelect: () => void;
 	onOpen: () => void;
+	onSnapshot: () => void;
 }) {
 	const root = useRef<HTMLDivElement>(null);
 
@@ -105,10 +114,7 @@ function ReplayTile({
 							className="strip-tool"
 							title="Save a snapshot"
 							aria-label={`Save a snapshot of ${camera.name}`}
-							onClick={() => {
-								const video = root.current?.querySelector("video");
-								if (video) saveSnapshot({ video, name: camera.name });
-							}}
+							onClick={onSnapshot}
 						>
 							<CameraIcon size={14} />
 						</button>
@@ -138,6 +144,7 @@ export function ReplayWall({
 	fit,
 	compact,
 	at,
+	clip,
 	controls,
 	onSelect,
 	onOpen,
@@ -148,6 +155,7 @@ export function ReplayWall({
 	fit: Fit;
 	compact: boolean;
 	at: Moment | null;
+	clip: ClipTool;
 	controls?: Ref<ReplayControls>;
 	onSelect: (index: number | null) => void;
 	/** One camera in full view, at the same moment. */
@@ -226,10 +234,15 @@ export function ReplayWall({
 		},
 		[playing],
 	);
-	const snapshot = useCallback(() => {
-		const video = selectedCamera ? videoOf(selectedCamera.id) : null;
-		if (selectedCamera && video) saveSnapshot({ video, name: selectedCamera.name });
-	}, [selectedCamera, videoOf]);
+	const snapshotOf = (video: HTMLVideoElement | null | undefined, name: string) => {
+		if (video) saveSnapshot({ video, name, at: day === null ? null : { day, ms: position } });
+	};
+	const snapshot = () => {
+		if (selectedCamera) snapshotOf(videoOf(selectedCamera.id), selectedCamera.name);
+	};
+	const mark = (end: "from" | "to") => clip.mark(end, day === null ? null : { day, ms: position });
+	/** A clip is one camera's, so on a wall it is the selected tile's. */
+	const clipCamera = selectedCamera?.hasReplay ? selectedCamera : null;
 
 	useImperativeHandle(
 		controls,
@@ -249,7 +262,13 @@ export function ReplayWall({
 		if (selectedCamera?.hasReplay) onOpen(selectedCamera.id);
 	}, [selectedCamera, onOpen]);
 
-	usePlaybackKeys(playback, { s: snapshot, Enter: openSelected, Escape: onClose });
+	usePlaybackKeys(playback, {
+		s: snapshot,
+		i: () => mark("from"),
+		o: () => mark("to"),
+		Enter: openSelected,
+		Escape: onClose,
+	});
 
 	const waiting = state === "opening" || state === "buffering";
 	const noteFor = (index: number, camera: PublicCamera | null): TileNote => {
@@ -297,6 +316,9 @@ export function ReplayWall({
 										onOpen={() => {
 											if (camera?.hasReplay) onOpen(camera.id);
 										}}
+										onSnapshot={() => {
+											if (camera) snapshotOf(elements.current.get(tile.index), camera.name);
+										}}
 									/>
 								</div>
 							);
@@ -309,7 +331,23 @@ export function ReplayWall({
 					</div>
 				)}
 			</div>
-			<Timeline spans={playback.spans} position={position} zoom={zoom} wide={wide} onSeek={seek} />
+			<Timeline
+				spans={playback.spans}
+				position={position}
+				zoom={zoom}
+				wide={wide}
+				marks={clip.marks?.day === day ? clip.marks : null}
+				onSeek={seek}
+			/>
+			<ClipBar
+				clip={clip}
+				day={day}
+				camera={clipCamera?.name ?? null}
+				onSave={() => {
+					// A wall plays small pictures to save bandwidth. A clip is worth the big one.
+					if (clipCamera) clip.save(clipCamera, choice === "sub" ? "sub" : "main");
+				}}
+			/>
 			<ReplayBar
 				playback={playback}
 				zoom={zoom}
@@ -319,6 +357,7 @@ export function ReplayWall({
 				}
 				onQuality={() => setChoice(NEXT_CHOICE[choice])}
 				clock
+				onMark={mark}
 				onSnapshot={selectedCamera?.hasReplay ? snapshot : null}
 				closeLabel="Leave playback"
 				onClose={onClose}

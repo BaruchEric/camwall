@@ -10,6 +10,7 @@ import {
 	CircleHelp,
 	ClipboardCopy,
 	Copy,
+	Download,
 	Expand,
 	Eye,
 	FolderInput,
@@ -38,6 +39,7 @@ import {
 	RotateCw,
 	Save,
 	Scan,
+	Scissors,
 	Settings,
 	Shrink,
 	SkipBack,
@@ -220,6 +222,9 @@ export type ReplayStatus = {
 	quality: QualityChoice;
 };
 
+/** The clip being marked. `text` is null until both ends are on the day in view. */
+export type ClipStatus = { text: string | null; saving: boolean };
+
 export type ReplayCommands = {
 	toggle: () => void;
 	skip: (ms: number) => void;
@@ -229,6 +234,8 @@ export type ReplayCommands = {
 	snapshot: (camera: CameraId) => void;
 	copySnapshot: (camera: CameraId) => void;
 	copyLink: () => void;
+	markClip: (end: "from" | "to") => void;
+	saveClip: (camera: CameraId) => void;
 	/** One camera in full view, at the same moment. */
 	open: (camera: CameraId) => void;
 	/** What Esc does: from one camera back to the wall, from the wall back to live. */
@@ -244,6 +251,7 @@ export type ReplayMenu = {
 	/** The wall's cameras with recordings, which a full view steps through. */
 	cameras: readonly CameraId[];
 	read: () => ReplayStatus;
+	clip: ClipStatus;
 	hasFrame: (camera: CameraId) => boolean;
 	run: ReplayCommands;
 };
@@ -1213,6 +1221,35 @@ function replayMenu(ctx: MenuContext, replay: ReplayMenu, tile: CameraId | null)
 		disabled: status.day === null,
 		run: commands.copyLink,
 	});
+	nodes.push(
+		RULE,
+		{
+			kind: "action",
+			label: "Start a clip here",
+			icon: Scissors,
+			keys: "I",
+			disabled: status.day === null,
+			run: () => commands.markClip("from"),
+		},
+		{
+			kind: "action",
+			label: "End the clip here",
+			icon: Scissors,
+			keys: "O",
+			disabled: status.day === null,
+			run: () => commands.markClip("to"),
+		},
+	);
+	if (camera && replay.clip.text !== null) {
+		nodes.push({
+			kind: "action",
+			label: replay.clip.saving ? "Saving clip" : "Save clip",
+			icon: Download,
+			note: replay.clip.text,
+			disabled: replay.clip.saving,
+			run: () => commands.saveClip(camera),
+		});
+	}
 	if (!onWall && others.length > 1) {
 		nodes.push(
 			RULE,

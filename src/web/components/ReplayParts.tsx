@@ -7,6 +7,7 @@ import {
 	Play,
 	RotateCcw,
 	RotateCw,
+	Scissors,
 	X,
 } from "lucide-react";
 import {
@@ -19,6 +20,8 @@ import {
 } from "react";
 import { REPLAY_RATES, type Span } from "@/shared/schema";
 import { Menu } from "@/web/components/ui";
+import { type ClipMarks, type ClipTool, clipState } from "@/web/lib/clip";
+import { keysTaken } from "@/web/lib/hooks";
 import type { Playback } from "@/web/lib/playback";
 import {
 	barsIn,
@@ -102,12 +105,15 @@ export function Timeline({
 	position,
 	zoom,
 	wide,
+	marks,
 	onSeek,
 }: {
 	spans: readonly Span[];
 	position: number;
 	zoom: ZoomHours;
 	wide: boolean;
+	/** The clip being marked, if it is on this day. */
+	marks: ClipMarks | null;
 	onSeek: (ms: number) => void;
 }) {
 	const bar = useRef<HTMLDivElement>(null);
@@ -124,6 +130,10 @@ export function Timeline({
 	};
 	const bars = barsIn(spans, window);
 	const head = fractionOf(hover ?? position, window);
+	const clipFrom = marks?.from ?? marks?.to ?? null;
+	const clipTo = marks?.to ?? marks?.from ?? null;
+	const [clip] =
+		clipFrom === null || clipTo === null ? [] : barsIn([[clipFrom, clipTo + 1]], window);
 	return (
 		<div
 			ref={bar}
@@ -158,6 +168,12 @@ export function Timeline({
 						style={{ left: `${item.left * 100}%`, width: `${item.width * 100}%` }}
 					/>
 				))}
+				{clip && (
+					<span
+						className="replay-clip"
+						style={{ left: `${clip.left * 100}%`, width: `${clip.width * 100}%` }}
+					/>
+				)}
 			</div>
 			{ticksIn(window, wide).map((tick) => (
 				<span key={tick.ms} className="replay-tick" style={{ left: `${tick.left * 100}%` }}>
@@ -189,6 +205,46 @@ export function PlaybackNote({ playback }: { playback: Playback }) {
 	);
 }
 
+/** The clip being marked, and the way to save it. Shows once there is a mark on this day. */
+export function ClipBar({
+	clip,
+	day,
+	camera,
+	onSave,
+}: {
+	clip: ClipTool;
+	day: string | null;
+	/** Whose footage would be saved. Null on a wall with no tile selected. */
+	camera: string | null;
+	onSave: () => void;
+}) {
+	const { marks, saving } = clip;
+	if (!marks || marks.day !== day) return null;
+	const state = clipState(marks);
+	const pick = state.ready && camera === null;
+	return (
+		<div className="clip-bar">
+			<Scissors size={15} aria-hidden="true" />
+			<span className="clip-text">
+				{state.text}
+				{camera && state.ready && ` from ${camera}`}
+				{pick && ". Select a tile to save its clip."}
+			</span>
+			<button
+				type="button"
+				className="button button-primary"
+				disabled={!state.ready || camera === null || saving}
+				onClick={onSave}
+			>
+				{saving ? "Saving clip" : "Save clip"}
+			</button>
+			<button type="button" className="button button-quiet" onClick={clip.clear}>
+				{saving ? "Cancel" : "Clear"}
+			</button>
+		</div>
+	);
+}
+
 /** The controls under playback: day, transport, speed and zoom, then whatever the view adds. */
 export function ReplayBar({
 	playback,
@@ -197,6 +253,7 @@ export function ReplayBar({
 	quality,
 	onQuality,
 	clock,
+	onMark,
 	onSnapshot,
 	closeLabel,
 	onClose,
@@ -210,6 +267,7 @@ export function ReplayBar({
 	onQuality: () => void;
 	/** Shows the day and time in the bar, for a view with no stamp on its picture. */
 	clock: boolean;
+	onMark: (end: "from" | "to") => void;
 	onSnapshot: (() => void) | null;
 	closeLabel: string;
 	onClose: () => void;
@@ -312,6 +370,25 @@ export function ReplayBar({
 					</button>
 				))}
 			</fieldset>
+			<fieldset className="replay-group" aria-label="Clip">
+				<Scissors size={15} aria-hidden="true" />
+				<button
+					type="button"
+					className="chip"
+					title="Start a clip at this moment (I)"
+					onClick={() => onMark("from")}
+				>
+					Start
+				</button>
+				<button
+					type="button"
+					className="chip"
+					title="End the clip at this moment (O)"
+					onClick={() => onMark("to")}
+				>
+					End
+				</button>
+			</fieldset>
 			<span className="topbar-gap" />
 			{children}
 			<button
@@ -355,13 +432,7 @@ export function usePlaybackKeys(
 	const { toggle, seek, position } = playback;
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
-			const target = event.target;
-			const typing =
-				target instanceof HTMLElement &&
-				(target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName));
-			// A menu or a dialog on top owns the keys, Space included.
-			if (typing || document.querySelector("dialog[open], .ctx")) return;
-			if (event.metaKey || event.ctrlKey || event.altKey) return;
+			if (keysTaken(event)) return;
 			const run = keys[event.key];
 			if (run) run();
 			else if (event.key === " ") toggle();

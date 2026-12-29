@@ -28,20 +28,20 @@ import {
 	type Span,
 } from "@/shared/schema";
 
-const TICK_MS = 20;
+export const TICK_MS = 20;
 /** Pulls per tick: about 13 times real time, so a buffer fills fast and then waits. */
-const PULLS = 16;
+export const PULLS = 16;
 /** Seconds of video kept ahead of the viewer's playhead, at normal speed. */
 const LEAD_MS = 6000;
 /** Past this much recorder time with no frame, the channel has stopped recording. */
-const QUIET_MS = 2000;
+export const QUIET_MS = 2000;
 /** The clock has reached the end of what exists if this many pulls do not move it. */
-const STUCK_PULLS = 400;
+export const STUCK_PULLS = 400;
 const MAX_QUEUED_BYTES = 8 * 1024 * 1024;
 const SPANS_REFRESH_MS = 10_000;
-const FALLBACK_FRAME_MS = 67;
+export const FALLBACK_FRAME_MS = 67;
 /** Longer than any frame gap within one recording, so this marks a jump. */
-const MAX_FRAME_MS = 1000;
+export const MAX_FRAME_MS = 1000;
 
 export type ReplayOutput = {
 	event: (event: ReplayEvent) => void;

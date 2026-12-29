@@ -3,10 +3,12 @@ import { Camera as CameraIcon, History, Maximize2, Minimize2, VideoOff, X } from
 import { useEffect, useRef, useState } from "react";
 import type { QualityChoice } from "@/shared/quality";
 import type { PublicCamera, Quality } from "@/shared/schema";
+import { ZoomBadge } from "@/web/components/ZoomBadge";
 import { MsePlayer, type PlayerState, type PlayerStats } from "@/web/lib/player";
 import { saveSnapshot } from "@/web/lib/snapshot";
 import { clearTile, rateText, reportRate, reportTile, STATE_TEXT } from "@/web/lib/status";
 import { dragId, menuId } from "@/web/lib/wall";
+import { useZoom } from "@/web/lib/zoom";
 
 const NEXT_CHOICE: Record<QualityChoice, QualityChoice> = {
 	auto: "main",
@@ -56,6 +58,7 @@ export function Tile({
 }: TileProps) {
 	const root = useRef<HTMLDivElement>(null);
 	const video = useRef<HTMLVideoElement>(null);
+	const picture = useRef<HTMLDivElement>(null);
 	const [onScreen, setOnScreen] = useState(false);
 	const [state, setState] = useState<PlayerState>("idle");
 	const [stats, setStats] = useState<PlayerStats | null>(null);
@@ -76,6 +79,7 @@ export function Tile({
 	}, []);
 
 	const cameraId = camera?.id ?? null;
+	const { zoom, style, reset } = useZoom({ box: picture, enabled: full, picture: cameraId });
 
 	useEffect(() => {
 		const element = video.current;
@@ -151,8 +155,15 @@ export function Tile({
 			{/* The picture is a pointer shortcut. The strip's buttons do the same from a keyboard. */}
 			{/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard users select with the arrow keys */}
 			{/* biome-ignore lint/a11y/noStaticElementInteractions: see above */}
-			<div className="picture" onClick={onSelect} onDoubleClick={full ? onClose : onOpen}>
-				<video ref={video} muted playsInline aria-label={camera.name} />
+			<div
+				ref={picture}
+				className={full ? "picture picture-zoom" : "picture"}
+				data-zoomed={zoom.scale > 1 ? "" : undefined}
+				onClick={onSelect}
+				onDoubleClick={full ? onClose : onOpen}
+			>
+				<video ref={video} muted playsInline aria-label={camera.name} style={style} />
+				<ZoomBadge zoom={zoom} onReset={reset} />
 				{state !== "live" && (
 					<div className={lost ? "picture-note picture-note-lost" : "picture-note"}>
 						{lost && <VideoOff size={18} aria-hidden="true" />}
@@ -192,7 +203,8 @@ export function Tile({
 						title="Save a snapshot"
 						aria-label={`Save a snapshot of ${camera.name}`}
 						onClick={() => {
-							if (video.current) saveSnapshot({ video: video.current, name: camera.name });
+							if (video.current)
+								saveSnapshot({ video: video.current, name: camera.name, at: null });
 						}}
 					>
 						<CameraIcon size={14} />

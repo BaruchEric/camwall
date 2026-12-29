@@ -567,12 +567,14 @@ describe("playback menu", () => {
 		cameras = ["a", "b", "c", "d"].map(id),
 		framed = true,
 		tile = null,
+		clip = null,
 	}: {
 		status?: Partial<ReplayStatus>;
 		camera?: CameraId | null;
 		cameras?: CameraId[];
 		framed?: boolean;
 		tile?: CameraId | null;
+		clip?: string | null;
 	} = {}) {
 		const done: string[] = [];
 		const status: ReplayStatus = {
@@ -587,8 +589,11 @@ describe("playback menu", () => {
 			camera,
 			cameras,
 			read: () => status,
+			clip: { text: clip, saving: false },
 			hasFrame: () => framed,
 			run: {
+				markClip: (end) => done.push(`mark ${end}`),
+				saveClip: (on) => done.push(`clip ${on}`),
 				toggle: () => done.push("toggle"),
 				skip: (ms) => done.push(`skip ${ms}`),
 				rate: (rate) => done.push(`rate ${rate}`),
@@ -658,6 +663,21 @@ describe("playback menu", () => {
 		expect(menu.head?.info).toBe("Opening the recording");
 		expect(find(menu.nodes, "Save snapshot")).toMatchObject({ disabled: true });
 		expect(find(menu.nodes, "Copy link to this moment")).toMatchObject({ disabled: true });
+	});
+
+	test("marks a clip, and offers to save it once both ends are set", () => {
+		const before = playback();
+		press(before.menu.nodes, "Start a clip here");
+		press(before.menu.nodes, "End the clip here");
+		expect(before.done).toEqual(["mark from", "mark to"]);
+		expect(labels(before.menu.nodes)).not.toContain("Save clip");
+
+		const { menu, done } = playback({ camera: null, tile: id("c"), clip: "10:00:00 to 10:01:00" });
+		press(menu.nodes, "Save clip");
+		expect(done).toEqual(["clip c"]);
+		// The wall itself is no one camera, so there is nothing to save from it.
+		const wall = playback({ camera: null, clip: "10:00:00 to 10:01:00" });
+		expect(labels(wall.menu.nodes)).not.toContain("Save clip");
 	});
 
 	test("one recorded camera leaves nothing to step to", () => {

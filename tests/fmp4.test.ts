@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { codecOf, findParameterSets, fragment, initSegment, splitNals } from "@/server/fmp4";
+import {
+	clipFile,
+	codecOf,
+	findParameterSets,
+	fragment,
+	initSegment,
+	samplePayload,
+	splitNals,
+} from "@/server/fmp4";
 
 const SPS = [0x67, 0x64, 0x00, 0x2a, 0xad];
 const PPS = [0x68, 0xee, 0x3c, 0xb0];
@@ -83,5 +91,54 @@ describe("segments", () => {
 		};
 		expect(flags(true)).toBe(0x02000000);
 		expect(flags(false)).toBe(0x01010000);
+	});
+});
+
+describe("a clip file", () => {
+	const sets = findParameterSets(key);
+	const info = {
+		sps: sets?.sps ?? key,
+		pps: sets?.pps ?? key,
+		width: 640,
+		height: 352,
+	};
+	const plain = Buffer.from([0, 0, 0, 1, 0x41, 0x9a, 0x22]);
+	const samples = [
+		{ payload: samplePayload(key), duration: 66, key: true },
+		{ payload: samplePayload(plain), duration: 67, key: false },
+	];
+	const file = Buffer.concat(clipFile(info, samples));
+	const inside = (path: string[]) => {
+		let found = boxes(file);
+		let start = 0;
+		for (const [i, type] of path.entries()) {
+			const next = found.find((item) => item.type === type);
+			if (!next) throw new Error(`no ${type}`);
+			start = next.start + 8;
+			if (i < path.length - 1) found = boxes(file, start, next.start + next.size);
+		}
+		return start;
+	};
+	const table = (type: string) => inside(["moov", "trak", "mdia", "minf", "stbl", type]);
+
+	test("puts its index before the pictures", () => {
+		expect(boxes(file).map((item) => item.type)).toEqual(["ftyp", "moov", "mdat"]);
+	});
+
+	test("says how long it runs, from zero", () => {
+		expect(file.readUInt32BE(inside(["moov", "mvhd"]) + 16)).toBe(133);
+		expect(file.readUInt32BE(inside(["moov", "trak", "mdia", "mdhd"]) + 16)).toBe(133);
+	});
+
+	test("points at each picture", () => {
+		const offsets = table("stco") + 8;
+		const second = file.readUInt32BE(offsets + 4);
+		expect(file.subarray(second, second + 7)).toEqual(Buffer.from([0, 0, 0, 3, 0x41, 0x9a, 0x22]));
+		expect(file.readUInt32BE(offsets)).toBe(inside(["mdat"]));
+	});
+
+	test("lists only the key frame as a place to seek to", () => {
+		const at = table("stss");
+		expect([file.readUInt32BE(at + 4), file.readUInt32BE(at + 8)]).toEqual([1, 1]);
 	});
 });

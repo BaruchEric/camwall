@@ -369,6 +369,58 @@ describe("recorders", () => {
 		expect([...tagged].toSorted()).toEqual([0, 1]);
 	});
 
+	const clipOf = (query: string) => fetch(`${base}/api/replay/clip?${query}`);
+	const today = async () =>
+		(await (await fetch(`${base}/api/replay/days?cameras=yard`)).json()).days.at(-1);
+
+	test("a clip comes back as one MP4 of the length asked for", async () => {
+		// Channel 2 records the first ten minutes of each hour.
+		const response = await clipOf(
+			`camera=yard&day=${await today()}&from=3660500&to=3664500&quality=sub`,
+		);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("content-type")).toBe("video/mp4");
+		// It starts on the key frame before the mark, which the demo clips have every second or two.
+		const ms = Number(response.headers.get("x-clip-ms"));
+		expect(ms).toBeGreaterThanOrEqual(3900);
+		expect(ms).toBeLessThan(7000);
+		const file = Buffer.from(await response.arrayBuffer());
+		expect(file.toString("latin1", 4, 8)).toBe("ftyp");
+	});
+
+	test("a clip across a gap holds what was recorded, and a clip inside one says so", async () => {
+		const day = await today();
+		// 01:09:57 to 01:12:00, where the recording stops at 01:10:00.
+		const across = await clipOf(`camera=yard&day=${day}&from=4197000&to=4320000&quality=sub`);
+		expect(across.status).toBe(200);
+		expect(Number(across.headers.get("x-clip-ms"))).toBeLessThan(6000);
+		const inside = await clipOf(`camera=yard&day=${day}&from=4300000&to=4320000&quality=sub`);
+		expect(inside.status).toBe(404);
+		expect((await inside.json()).error).toContain("Nothing was recorded");
+	});
+
+	test("a clip that starts in a gap begins with the next recording", async () => {
+		// 01:59:00 to 02:00:03, where recording starts again at 02:00:00.
+		const response = await clipOf(
+			`camera=yard&day=${await today()}&from=7140000&to=7203000&quality=sub`,
+		);
+		expect(response.status).toBe(200);
+		const ms = Number(response.headers.get("x-clip-ms"));
+		expect(ms).toBeGreaterThan(1000);
+		expect(ms).toBeLessThan(4000);
+	});
+
+	test("a clip refuses a bad stretch and a camera with no recorder", async () => {
+		const ask = async (query: string) => (await clipOf(query)).status;
+		const rest = "day=2026-11-06&quality=sub";
+		expect(await ask(`camera=yard&from=2000&to=1000&${rest}`)).toBe(400);
+		expect(await ask(`camera=yard&from=0&to=300001&${rest}`)).toBe(400);
+		expect(await ask(`camera=yard&from=0&to=90000000&${rest}`)).toBe(400);
+		expect(await ask(`camera=yard&from=soon&to=1000&${rest}`)).toBe(400);
+		expect(await ask(`camera=yard&to=1000&${rest}`)).toBe(400);
+		expect(await ask(`camera=door&from=0&to=1000&${rest}`)).toBe(404);
+	});
+
 	test("removing one takes the links with it", async () => {
 		const response = await fetch(`${base}/api/recorders/back-room`, { method: "DELETE" });
 		const state = await response.json();

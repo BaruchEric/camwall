@@ -101,6 +101,13 @@ export function momentText({ day, ms }: Moment): string {
 	return `${day}T${clockText(ms)}`;
 }
 
+/** This device's clock, as a moment. */
+export function momentNow(now = new Date()): Moment {
+	const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+	const seconds = (now.getHours() * 60 + now.getMinutes()) * 60 + now.getSeconds();
+	return { day, ms: seconds * 1000 };
+}
+
 export function parseMoment(text: string | null): Moment | null {
 	const match = text?.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})$/);
 	const day = match?.[1];

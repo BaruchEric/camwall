@@ -45,6 +45,16 @@ export function useClock(): Date {
 	return now;
 }
 
+/** True when a key press belongs to a field, a menu, a dialog or the browser, not to the page. */
+export function keysTaken(event: KeyboardEvent): boolean {
+	const { target } = event;
+	const typing =
+		target instanceof HTMLElement &&
+		(target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName));
+	if (typing || document.querySelector("dialog[open], .ctx")) return true;
+	return event.metaKey || event.ctrlKey || event.altKey;
+}
+
 /** Browser storage can throw in private windows, and nothing here depends on it. */
 export function readPref(key: string): string | null {
 	try {

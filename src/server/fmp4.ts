@@ -1,4 +1,4 @@
-/** Fragmented MP4 from H.264 access units, for Media Source Extensions. */
+/** MP4 from H.264 access units: fragments for Media Source Extensions, whole files for clips. */
 
 const TIMESCALE = 1000;
 const NAL_SPS = 7;
@@ -101,11 +101,13 @@ function sampleEntry(info: StreamInfo): Buffer {
 
 const IDENTITY = u32(0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000);
 
-export function initSegment(info: StreamInfo): Buffer {
-	const ftyp = box("ftyp", Buffer.from("isom"), u32(0x200), Buffer.from("isomiso5avc1mp41"));
+const ftyp = () => box("ftyp", Buffer.from("isom"), u32(0x200), Buffer.from("isomiso5avc1mp41"));
+
+/** `tables` say where the samples are, and `extra` goes after the track. */
+function moov(info: StreamInfo, duration: number, tables: Buffer[], extra: Buffer[]): Buffer {
 	const mvhd = box(
 		"mvhd",
-		u32(0, 0, 0, TIMESCALE, 0, 0x00010000),
+		u32(0, 0, 0, TIMESCALE, duration, 0x00010000),
 		u16(0x0100, 0),
 		u32(0, 0),
 		IDENTITY,
@@ -114,26 +116,86 @@ export function initSegment(info: StreamInfo): Buffer {
 	);
 	const tkhd = box(
 		"tkhd",
-		u32(0x00000003, 0, 0, 1, 0, 0, 0, 0),
+		u32(0x00000003, 0, 0, 1, 0, duration, 0, 0),
 		u16(0, 0, 0, 0),
 		IDENTITY,
 		u32(info.width << 16, info.height << 16),
 	);
-	const mdhd = box("mdhd", u32(0, 0, 0, TIMESCALE, 0), u16(0x55c4, 0));
+	const mdhd = box("mdhd", u32(0, 0, 0, TIMESCALE, duration), u16(0x55c4, 0));
 	const hdlr = box("hdlr", u32(0, 0), Buffer.from("vide"), zeros(12), Buffer.from("video\0"));
 	const dref = box("dref", u32(0, 1), box("url ", u32(1)));
-	const stbl = box(
-		"stbl",
-		box("stsd", u32(0, 1), sampleEntry(info)),
+	const stbl = box("stbl", box("stsd", u32(0, 1), sampleEntry(info)), ...tables);
+	const minf = box("minf", box("vmhd", u32(1), zeros(8)), box("dinf", dref), stbl);
+	const trak = box("trak", tkhd, box("mdia", mdhd, hdlr, minf));
+	return box("moov", mvhd, trak, ...extra);
+}
+
+export function initSegment(info: StreamInfo): Buffer {
+	const tables = [
 		box("stts", u32(0, 0)),
 		box("stsc", u32(0, 0)),
 		box("stsz", u32(0, 0, 0)),
 		box("stco", u32(0, 0)),
-	);
-	const minf = box("minf", box("vmhd", u32(1), zeros(8)), box("dinf", dref), stbl);
-	const trak = box("trak", tkhd, box("mdia", mdhd, hdlr, minf));
+	];
 	const mvex = box("mvex", box("trex", u32(0, 1, 1, 0, 0, 0)));
-	return Buffer.concat([ftyp, box("moov", mvhd, trak, mvex)]);
+	return Buffer.concat([ftyp(), moov(info, 0, tables, [mvex])]);
+}
+
+/** One picture the way MP4 stores it: lengths in place of start codes, parameter sets left out. */
+export function samplePayload(data: Uint8Array): Buffer<ArrayBuffer> {
+	const nals = splitNals(data).filter((nal) => {
+		const type = nalType(nal);
+		return type !== NAL_SPS && type !== NAL_PPS && type !== NAL_AUD;
+	});
+	const payload = Buffer.alloc(nals.reduce((sum, nal) => sum + nal.length + 4, 0));
+	let at = 0;
+	for (const nal of nals) {
+		payload.writeUInt32BE(nal.length, at);
+		payload.set(nal, at + 4);
+		at += nal.length + 4;
+	}
+	return payload;
+}
+
+/** `payload` comes from `samplePayload`, and `duration` is in milliseconds. */
+export type Sample = { payload: Buffer<ArrayBuffer>; duration: number; key: boolean };
+
+/**
+ * A whole MP4 that starts at zero, as pieces to write in order. Its index comes first, so any
+ * player can open and seek it. Fragments would carry the time of day, and many players would
+ * show hours of nothing before the picture.
+ */
+export function clipFile(info: StreamInfo, samples: readonly Sample[]): Buffer<ArrayBuffer>[] {
+	const duration = samples.reduce((sum, sample) => sum + sample.duration, 0);
+	const keys = samples.flatMap((sample, i) => (sample.key ? [i + 1] : []));
+	const head = (mdatAt: number) => {
+		let at = mdatAt + 8;
+		const offsets = samples.map(({ payload }) => {
+			const offset = at;
+			at += payload.length;
+			return offset;
+		});
+		const tables = [
+			box(
+				"stts",
+				u32(0, samples.length),
+				u32(...samples.flatMap((sample) => [1, sample.duration])),
+			),
+			box("stss", u32(0, keys.length), u32(...keys)),
+			box("stsc", u32(0, 1, 1, 1, 1)),
+			box("stsz", u32(0, 0, samples.length), u32(...samples.map((s) => s.payload.length))),
+			box("stco", u32(0, samples.length), u32(...offsets)),
+		];
+		return Buffer.concat([ftyp(), moov(info, duration, tables, [])]);
+	};
+	const mdat = Buffer.alloc(8);
+	mdat.writeUInt32BE(
+		samples.reduce((sum, { payload }) => sum + payload.length, 8),
+		0,
+	);
+	mdat.write("mdat", 4, "latin1");
+	// The offsets do not change the index's size, so a first pass measures it.
+	return [head(head(0).length), mdat, ...samples.map(({ payload }) => payload)];
 }
 
 const SAMPLE_SYNC = 0x02000000;
@@ -156,18 +218,7 @@ export function fragment({
 	key: boolean;
 	data: Uint8Array;
 }): Buffer {
-	const nals = splitNals(data).filter((nal) => {
-		const type = nalType(nal);
-		return type !== NAL_SPS && type !== NAL_PPS && type !== NAL_AUD;
-	});
-	const size = nals.reduce((sum, nal) => sum + nal.length + 4, 0);
-	const payload = Buffer.alloc(size);
-	let at = 0;
-	for (const nal of nals) {
-		payload.writeUInt32BE(nal.length, at);
-		payload.set(nal, at + 4);
-		at += nal.length + 4;
-	}
+	const payload = samplePayload(data);
 	const build = (offset: number) =>
 		box(
 			"moof",
@@ -178,7 +229,14 @@ export function fragment({
 				box("tfdt", u32(0x01000000, 0, dts)),
 				box(
 					"trun",
-					u32(TRUN_FIELDS, 1, offset, duration, size, key ? SAMPLE_SYNC : SAMPLE_NOT_SYNC),
+					u32(
+						TRUN_FIELDS,
+						1,
+						offset,
+						duration,
+						payload.length,
+						key ? SAMPLE_SYNC : SAMPLE_NOT_SYNC,
+					),
 				),
 			),
 		);

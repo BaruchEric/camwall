@@ -1,6 +1,6 @@
 // Drives the demo stack in real Chrome and fails on anything a viewer would notice.
 // Start it first: docker compose -f compose.yaml -f compose.demo.yaml up --build
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 
@@ -67,6 +67,48 @@ async function checkRotation(page, view) {
 		check(`${view} fits at ${width} × ${height}`, fits);
 	}
 	await page.setViewportSize(original);
+}
+
+/** The transform's scale on the one picture in full view. */
+const zoomOf = (page, box) =>
+	page.evaluate((selector) => {
+		const { transform } = getComputedStyle(document.querySelector(`${selector} video`));
+		return transform === "none" ? 1 : new DOMMatrix(transform).a;
+	}, box);
+
+/** Wheel in, drag around, and back out. None of it may count as a click or a double click. */
+async function checkZoom(page, box, view) {
+	const picture = await page.locator(box).boundingBox();
+	const x = picture.x + picture.width / 2;
+	const y = picture.y + picture.height / 2;
+	const paused = () => page.evaluate((b) => document.querySelector(`${b} video`).paused, box);
+	await page.mouse.move(x, y);
+	await page.mouse.wheel(0, -400);
+	await page.waitForTimeout(150);
+	const scale = await zoomOf(page, box);
+	check(`the wheel zooms ${view}`, scale > 1.5, `${scale.toFixed(2)}x`);
+	const left = () =>
+		page.evaluate((b) => document.querySelector(`${b} video`).getBoundingClientRect().left, box);
+	const before = await left();
+	const held = await paused();
+	for (let i = 0; i < 2; i++) {
+		await page.mouse.down();
+		await page.mouse.move(x + 60, y + 20, { steps: 4 });
+		await page.mouse.up();
+		await page.mouse.move(x, y);
+	}
+	await page.waitForTimeout(150);
+	check(
+		`a drag moves around ${view}, and is not a click`,
+		(await left()) > before + 50 &&
+			(await paused()) === held &&
+			(await page.locator(box).count()) === 1,
+		`${Math.round((await left()) - before)} px`,
+	);
+	await page.screenshot({ path: join(out, `zoom-${view.replace(/ /g, "-")}.png`) });
+	await page.keyboard.press("0");
+	await page.waitForTimeout(150);
+	check(`0 shows all of ${view} again`, (await zoomOf(page, box)) === 1);
 }
 
 const browser = await chromium.launch({ channel: "chrome", headless: true });
@@ -148,6 +190,7 @@ const full = await page.evaluate(() => {
 check("full view shows one big stream", full.tiles === 1 && full.w >= 1000, JSON.stringify(full));
 await page.screenshot({ path: join(out, "full.png") });
 await checkRotation(page, "full live camera");
+await checkZoom(page, ".tile .picture", "live");
 await page.keyboard.press("Escape");
 await page.waitForTimeout(300);
 
@@ -682,6 +725,8 @@ check("the phone layout has no sideways scroll", !overflow);
 	);
 	await replay.locator(".replay-bar .chip", { hasText: "1x" }).click();
 
+	await checkZoom(replay, ".replay-picture", "playback");
+
 	await replay.keyboard.press("]");
 	await replay.waitForTimeout(2500);
 	const stamp = await replay.locator(".replay-stamp").textContent();
@@ -748,6 +793,55 @@ check("the phone layout has no sideways scroll", !overflow);
 		linkedStamp.includes("Gate") && linkedStamp.includes("10:05"),
 		linkedStamp,
 	);
+
+	// A clip: both ends marked, saved as a file that is named and timed after the footage.
+	await waitPlayhead((time) => time > 10 * 3600 + 5 * 60, 15_000);
+	await replay.keyboard.press("i");
+	await replay.waitForSelector(".clip-bar");
+	const half = await replay.locator(".clip-bar").textContent();
+	check("one mark asks for the other", half.includes("Mark the end"), half);
+	await replay.keyboard.press("ArrowRight");
+	await replay.waitForTimeout(1500);
+	await replay.keyboard.press("o");
+	await replay.waitForTimeout(200);
+	await replay.screenshot({ path: join(out, "clip.png") });
+	const asked = await replay.locator(".clip-text").textContent();
+	const wanted = Number(asked.match(/, (\d+) s/)?.[1]);
+	const [download] = await Promise.all([
+		replay.waitForEvent("download", { timeout: 30_000 }),
+		replay.locator(".clip-bar .button-primary").click(),
+	]);
+	const clipPath = join(out, "clip.mp4");
+	await download.saveAs(clipPath);
+	check(
+		"a clip is named after the camera and the moment",
+		download.suggestedFilename().startsWith(`Gate_${stampDay}_10-05-`),
+		download.suggestedFilename(),
+	);
+	const clipInfo = await replay.evaluate(async (data) => {
+		const video = document.createElement("video");
+		const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+		video.src = URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
+		await new Promise((resolve, reject) => {
+			video.onloadeddata = resolve;
+			video.onerror = () => reject(new Error(video.error?.message));
+		});
+		return { seconds: video.duration, width: video.videoWidth };
+	}, readFileSync(clipPath).toString("base64"));
+	check(
+		"it plays, in HD, for as long as was marked",
+		clipInfo.width === 1280 && clipInfo.seconds >= wanted - 1 && clipInfo.seconds < wanted + 4,
+		`${clipInfo.seconds.toFixed(1)} s for ${wanted} s`,
+	);
+	const [still] = await Promise.all([replay.waitForEvent("download"), replay.keyboard.press("s")]);
+	check(
+		"a snapshot of footage carries the footage's time",
+		still.suggestedFilename().startsWith(`Gate_${stampDay}_10-05-`),
+		still.suggestedFilename(),
+	);
+	await replay.locator(".clip-bar .button-quiet").click();
+	check("Clear puts the clip bar away", (await replay.locator(".clip-bar").count()) === 0);
+
 	await replay.goto(`${base}/?view=group:yard&replay=&at=${stampDay}T10:05:00`);
 	await replay.waitForSelector(".replay-wall");
 	await replay.waitForTimeout(1500);

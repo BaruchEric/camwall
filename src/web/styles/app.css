@@ -674,6 +674,38 @@ ul {
 	object-fit: cover;
 }
 
+/* Full view takes the wheel, a pinch and a drag for itself. */
+.picture-zoom {
+	touch-action: none;
+	user-select: none;
+	overflow: hidden;
+}
+
+.picture-zoom[data-zoomed],
+.picture-zoom[data-zoomed] video {
+	cursor: grab;
+}
+
+.picture-zoom[data-zoomed]:active,
+.picture-zoom[data-zoomed]:active video {
+	cursor: grabbing;
+}
+
+.zoom-badge {
+	position: absolute;
+	right: 8px;
+	bottom: 8px;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	min-height: 32px;
+	padding: 0 10px;
+	border-radius: 4px;
+	background: rgb(11 17 24 / 0.8);
+	color: #f2a93b;
+	font: 500 14px / 1 var(--umd);
+}
+
 .picture-note {
 	position: absolute;
 	inset: 0;
@@ -1611,6 +1643,18 @@ label {
 	background: var(--teal);
 }
 
+/* The stretch marked for a clip. An end with no partner yet shows as a thin line. */
+.replay-clip {
+	position: absolute;
+	top: -4px;
+	bottom: -4px;
+	min-width: 2px;
+	border: solid var(--amber);
+	border-width: 0 2px;
+	background: rgb(242 169 59 / 0.35);
+	pointer-events: none;
+}
+
 .replay-tick {
 	position: absolute;
 	bottom: 3px;
@@ -1653,6 +1697,22 @@ label {
 	gap: 4px 14px;
 }
 
+.clip-bar {
+	flex: none;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	padding: 5px 8px;
+	border-radius: 4px;
+	background: var(--panel);
+}
+
+.clip-text {
+	flex: 1 1 150px;
+	font-variant-numeric: tabular-nums;
+}
+
 .replay-group {
 	display: inline-flex;
 	align-items: center;
@@ -1660,6 +1720,10 @@ label {
 	margin: 0;
 	padding: 0;
 	border: 0;
+}
+
+.replay-group > svg {
+	color: var(--dim);
 }
 
 .replay-group .tool:disabled {

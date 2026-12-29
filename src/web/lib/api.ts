@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
 	AppState,
+	CLIP_LENGTH_HEADER,
+	type ClipRequest,
 	type DiscoveredCamera,
 	type DiscoverRequest,
 	DiscoverResponse,
@@ -13,6 +15,11 @@ import {
 
 const ErrorBody = z.object({ error: z.string() });
 
+function problemIn(body: unknown, status: number): Error {
+	const parsed = ErrorBody.safeParse(body);
+	return new Error(parsed.success ? parsed.data.error : `The server answered ${status}`);
+}
+
 async function call<T>({
 	path,
 	schema,
@@ -24,10 +31,7 @@ async function call<T>({
 }): Promise<T> {
 	const response = await fetch(path, init);
 	const body: unknown = await response.json().catch(() => null);
-	if (!response.ok) {
-		const parsed = ErrorBody.safeParse(body);
-		throw new Error(parsed.success ? parsed.data.error : `The server answered ${response.status}`);
-	}
+	if (!response.ok) throw problemIn(body, response.status);
 	return schema.parse(body);
 }
 
@@ -66,6 +70,19 @@ export const api = {
 	replaySpans: async (cameras: readonly string[], day: string) => {
 		const query = new URLSearchParams({ cameras: cameras.join(","), day });
 		return (await call({ path: `/api/replay/spans?${query}`, schema: ReplaySpans })).spans;
+	},
+	/** One stretch of footage as an MP4, and how long it came out. */
+	replayClip: async (
+		clip: ClipRequest,
+		signal: AbortSignal,
+	): Promise<{ file: Blob; ms: number }> => {
+		const query = new URLSearchParams({ ...clip, from: String(clip.from), to: String(clip.to) });
+		const response = await fetch(`/api/replay/clip?${query}`, { signal });
+		if (!response.ok) throw problemIn(await response.json().catch(() => null), response.status);
+		return {
+			file: await response.blob(),
+			ms: Number(response.headers.get(CLIP_LENGTH_HEADER)) || clip.to - clip.from,
+		};
 	},
 	discover: async (body: DiscoverRequest): Promise<DiscoveredCamera[]> => {
 		const { cameras } = await call({

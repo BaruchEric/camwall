@@ -1,7 +1,18 @@
-function stamp(date: Date): string {
-	const pad = (n: number) => String(n).padStart(2, "0");
-	const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-	return `${day}_${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
+import { type Moment, momentNow, momentText } from "@/web/lib/timeline";
+
+/** Names a file after the camera and when its picture was taken, not when it was saved. */
+export function fileName(camera: string, at: Moment): string {
+	const when = momentText(at).replace("T", "_").replaceAll(":", "-");
+	return `${camera.replace(/[^\w-]+/g, "-")}_${when}`;
+}
+
+export function saveFile(file: Blob, name: string): void {
+	const link = document.createElement("a");
+	link.href = URL.createObjectURL(file);
+	link.download = name;
+	link.click();
+	// Safari reads the address after the click returns, so it has to outlive it.
+	setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
 }
 
 /** The frame on screen at the stream's own resolution, not the tile's size. */
@@ -22,17 +33,16 @@ function grabFrame(video: HTMLVideoElement): Promise<Blob | null> {
 export async function saveSnapshot({
 	video,
 	name,
+	at,
 }: {
 	video: HTMLVideoElement;
 	name: string;
+	/** When the picture was taken, for footage. Null means it is live. */
+	at: Moment | null;
 }): Promise<void> {
+	const taken = at ?? momentNow();
 	const blob = await grabFrame(video);
-	if (!blob) return;
-	const link = document.createElement("a");
-	link.href = URL.createObjectURL(blob);
-	link.download = `${name.replace(/[^\w-]+/g, "-")}_${stamp(new Date())}.png`;
-	link.click();
-	URL.revokeObjectURL(link.href);
+	if (blob) saveFile(blob, `${fileName(name, taken)}.png`);
 }
 
 /** Browsers only hand images to the clipboard on https or localhost. */
