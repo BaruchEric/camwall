@@ -37,6 +37,11 @@ const LEAD_MS = 6000;
 export const QUIET_MS = 2000;
 /** The clock has reached the end of what exists if this many pulls do not move it. */
 export const STUCK_PULLS = 400;
+/**
+ * Pulls a recorder may leave unanswered after a move before it counts as stuck. One that was
+ * just moved on a wall of cameras takes seconds to send each of them its first pictures.
+ */
+const MOVE_GRACE_PULLS = 2400;
 const MAX_QUEUED_BYTES = 8 * 1024 * 1024;
 const SPANS_REFRESH_MS = 10_000;
 export const FALLBACK_FRAME_MS = 67;
@@ -260,7 +265,7 @@ export class ReplaySession {
 			}
 		}
 		this.#ended = false;
-		this.#stuck = 0;
+		this.#stuck = -MOVE_GRACE_PULLS;
 		this.#clock = ms;
 		this.#lastFrameMs = null;
 		if (announce) this.#playhead = ms;
@@ -287,8 +292,11 @@ export class ReplaySession {
 		const frame = parseVideo(message);
 		const channel = frame ? this.#channels.get(frame.channel) : undefined;
 		if (!frame || !channel || this.#moving) return;
-		// Any frame shows how far the recorder has read, even one the viewer already has.
+		// Any frame shows how far the recorder has read, even one the viewer already has. It also
+		// shows the recorder is at work, whatever its clock says: with many cameras a second of
+		// footage is more pictures than the pulls that count as stuck.
 		this.#lastFrameMs = Math.max(this.#lastFrameMs ?? 0, frame.ms);
+		this.#stuck = Math.min(this.#stuck, 0);
 		if (channel.resumeAfter !== null) {
 			if (frame.ms <= channel.resumeAfter) return;
 			channel.resumeAfter = null;
