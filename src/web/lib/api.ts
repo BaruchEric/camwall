@@ -13,6 +13,8 @@ import {
 	ReplayDays,
 	ReplaySpans,
 	type StatePatch,
+	StillLine,
+	type StillsRequest,
 } from "@/shared/schema";
 
 const ErrorBody = z.object({ error: z.string() });
@@ -54,6 +56,26 @@ const send = (method: string, body: unknown): RequestInit => ({
 	headers: { "Content-Type": "application/json" },
 	body: JSON.stringify(body),
 });
+
+/** Safari can't loop over a stream directly, so this reads it by hand. */
+export async function* readLines(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+	const reader = body.getReader();
+	const decoder = new TextDecoder();
+	let pending = "";
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			pending += done ? decoder.decode() : decoder.decode(value, { stream: true });
+			const lines = pending.split("\n");
+			pending = lines.pop() ?? "";
+			yield* lines;
+			if (done) break;
+		}
+		if (pending !== "") yield pending;
+	} finally {
+		reader.cancel().catch(() => undefined);
+	}
+}
 
 const Done = z.object({ ok: z.literal(true) });
 
@@ -103,6 +125,18 @@ export const api = {
 			file: await response.blob(),
 			ms: Number(response.headers.get(CLIP_LENGTH_HEADER)) || clip.to - clip.from,
 		};
+	},
+	/** Stills from one camera's footage, handed over one line at a time as the recorder finds them. */
+	replayStills: async function* (request: StillsRequest, signal: AbortSignal) {
+		const response = await fetch("/api/replay/stills", { ...send("POST", request), signal });
+		if (!response.ok || !response.body) {
+			throw problemIn(await response.json().catch(() => null), response.status);
+		}
+		for await (const text of readLines(response.body)) {
+			const line = StillLine.parse(JSON.parse(text));
+			if ("error" in line) throw new Error(line.error);
+			yield line;
+		}
 	},
 	discover: async (body: DiscoverRequest): Promise<DiscoveredCamera[]> => {
 		const { cameras } = await call({

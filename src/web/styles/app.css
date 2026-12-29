@@ -1925,3 +1925,179 @@ label {
 	top: auto;
 	bottom: calc(100% + 6px);
 }
+
+/* Stills: thumbnails across a stretch of the day, in place of the picture. */
+
+.replay-picture[hidden] {
+	display: none;
+}
+
+.stills {
+	container-type: inline-size;
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.stills-head {
+	flex: none;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 12px;
+	min-height: 32px;
+	padding: 0 2px;
+	/* The wall is dark in both themes, so its words are light in both. */
+	color: #dbe4ec;
+}
+
+.stills-title {
+	flex: 1 1 auto;
+}
+
+.stills-title strong {
+	margin-right: 4px;
+	font-weight: 600;
+}
+
+.stills-hint {
+	color: #8aa0b3;
+}
+
+.stills-problem {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 6px 10px;
+	border-radius: 4px;
+	background: var(--panel);
+}
+
+.stills-grid {
+	flex: 1;
+	min-height: 0;
+	display: grid;
+	/* Every count here divides 24, so the last row is full. */
+	grid-template-columns: repeat(2, 1fr);
+	grid-auto-rows: max-content;
+	align-content: start;
+	gap: 4px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	outline: 0;
+}
+
+.still {
+	min-width: 0;
+	border-radius: 3px;
+	overflow: hidden;
+	background: var(--strip);
+}
+
+.still-picture {
+	display: grid;
+	place-items: center;
+	width: 100%;
+	aspect-ratio: 16 / 9;
+	background: var(--picture);
+	color: #8aa0b3;
+	font-size: 13px;
+}
+
+.still-picture:focus-visible {
+	outline-offset: -2px;
+}
+
+.still-picture img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
+
+button.still-picture:hover img {
+	filter: brightness(1.15);
+}
+
+.still-strip {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	height: 28px;
+	padding: 0 2px 0 8px;
+	color: var(--strip-text);
+	font: 500 14px / 1 var(--umd);
+}
+
+.still-empty .still-strip {
+	color: var(--strip-dim);
+}
+
+.still[data-here] .still-strip time {
+	color: #f2a93b;
+}
+
+.still-play {
+	display: grid;
+	place-items: center;
+	width: 32px;
+	height: 28px;
+	border-radius: 3px;
+	color: var(--strip-dim);
+}
+
+.still-play:hover {
+	color: #f2a93b;
+}
+
+.still-empty[data-waiting="true"] .still-picture {
+	animation: still-waiting 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes still-waiting {
+	to {
+		background: #18222d;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.still-empty[data-waiting="true"] .still-picture {
+		animation: none;
+	}
+}
+
+@container (min-width: 560px) {
+	.stills-grid {
+		grid-template-columns: repeat(4, 1fr);
+	}
+}
+
+@container (min-width: 900px) {
+	.stills-grid {
+		grid-template-columns: repeat(6, 1fr);
+	}
+}
+
+@container (min-width: 1700px) {
+	.stills-grid {
+		grid-template-columns: repeat(8, 1fr);
+	}
+}
+
+@media (max-width: 720px) {
+	.stills-hint {
+		order: 1;
+		flex-basis: 100%;
+	}
+
+	.still-strip,
+	.still-play {
+		height: 36px;
+	}
+
+	.still-play {
+		width: 44px;
+	}
+}

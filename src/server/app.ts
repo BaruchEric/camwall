@@ -8,6 +8,7 @@ import { log } from "@/server/log";
 import { type Login, signedOut } from "@/server/login";
 import { discover } from "@/server/onvif";
 import { type RecorderPart, type ReplayChannel, ReplayMux } from "@/server/replay";
+import { readStills } from "@/server/stills";
 import type { Store } from "@/server/store";
 import {
 	type AppState,
@@ -32,6 +33,8 @@ import {
 	ReplayCommand,
 	SIGNED_OUT,
 	StatePatch,
+	type StillLine,
+	StillsRequest,
 	toPublic,
 	uniqueSlug,
 	withCredentials,
@@ -42,6 +45,9 @@ const MAX_BUFFERED = 8 * 1024 * 1024;
 
 /** Clips built at once. Each one holds its footage in memory and a recorder connection. */
 const MAX_CLIPS = 2;
+
+/** Sets of stills read at once. Each has a recorder connection of its own for some seconds. */
+const MAX_STILLS = 4;
 
 /** From a change of password to closing the sockets opened before it. */
 const SIGN_OUT_MS = 500;
@@ -171,6 +177,7 @@ function firstIssue(error: z.ZodError): string {
 export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: AppDeps) {
 	const root = normalize(staticDir);
 	let clips = 0;
+	let stills = 0;
 	const sockets = new Set<ServerWebSocket<SocketData>>();
 
 	const view = (config: Config): AppState => ({ ...toPublic(config), login: login.on });
@@ -242,6 +249,68 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 		}
 	}
 
+	/** One line of JSON per slot, sent as each picture is found, so a viewer sees them come in. */
+	async function stillsOf(request: Request, server: Server<SocketData>): Promise<Response> {
+		const asked = StillsRequest.safeParse(await readJson(request));
+		if (!asked.success) return problem(firstIssue(asked.error), 400);
+		const { camera, ...stretch } = asked.data;
+		const source = replaySource(store.config, camera);
+		if (!source) return problem("That camera has no recordings", 404);
+		if (stills >= MAX_STILLS) return problem("Other stills are loading. Try again shortly.", 429);
+		stills++;
+		server.timeout(request, 0);
+		const gone = new AbortController();
+		const signal = AbortSignal.any([request.signal, gone.signal]);
+		const { recorder, channel } = source;
+
+		async function* lines() {
+			const line = (value: StillLine) => `${JSON.stringify(value)}\n`;
+			try {
+				for await (const { slot, picture } of readStills({
+					address: recorder,
+					channel,
+					...stretch,
+					signal,
+				})) {
+					yield line({
+						slot,
+						picture: picture && { ms: picture.ms, mp4: picture.mp4.toString("base64") },
+					});
+				}
+			} catch (error) {
+				yield line({
+					error: error instanceof Error ? error.message : "The recorder did not answer",
+				});
+			}
+		}
+
+		const reading = lines();
+		const encoder = new TextEncoder();
+		let counted = true;
+		const finish = () => {
+			if (counted) stills--;
+			counted = false;
+		};
+		const body = new ReadableStream<Uint8Array>({
+			async pull(controller) {
+				const { done, value } = await reading.next();
+				if (!done) {
+					controller.enqueue(encoder.encode(value));
+					return;
+				}
+				finish();
+				controller.close();
+			},
+			cancel() {
+				gone.abort();
+				finish();
+			},
+		});
+		return new Response(body, {
+			headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" },
+		});
+	}
+
 	async function serveStatic(pathname: string): Promise<Response> {
 		const path = normalize(join(root, pathname));
 		const file = path.startsWith(root + sep) ? Bun.file(path) : null;
@@ -269,6 +338,8 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 
 		// A POST, because a long clip takes most of a minute to read and proxies cut off a slow GET.
 		if (route === "POST /api/replay/clip") return clip(request, server);
+
+		if (route === "POST /api/replay/stills") return stillsOf(request, server);
 
 		if (route === "POST /api/login") return signIn(request);
 		if (route === "PUT /api/login") return changeLogin(request);

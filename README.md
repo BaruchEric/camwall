@@ -16,6 +16,7 @@ Most recorders ship a Windows client or a plugin that stopped working years ago.
 - **Find cameras over ONVIF.** Enter a recorder's address and tick the channels you want. Pasting an RTSP address works too.
 - **Bandwidth care.** Only tiles on screen pull video, a hidden tab pulls nothing, and streams open four at a time so a slow recorder isn't hit with every channel at once.
 - **Playback.** Plays a recorder's own archive at full quality, with a calendar, a timeline of what was recorded, speeds to 8x, and a keystroke to follow the same moment onto the next camera. See [Playback](#playback) for the recorders it knows.
+- **Stills.** See one camera's whole day as 24 pictures, pick the one before something changed, and get 24 more from that hour. Three picks take you from a day to within seconds of the moment.
 - **Clips.** Mark a start and an end in playback and save that stretch as an MP4, up to five minutes.
 - **Zoom.** In full view, live or playback, the wheel or a pinch zooms up to 8x and a drag moves around.
 - **Login.** One password in front of the whole thing, if you set one. See [Security](#security).
@@ -67,6 +68,8 @@ Once a camera is linked, a Live and Playback switch appears in the top bar. Play
 
 Double click a tile, or select it and press `Enter`, to watch that camera alone at the same moment. `[` and `]` then step through the wall's cameras, and `Esc` goes back to the wall. Picking a camera in the list opens it the same way, and picking a view keeps playback on and shows that view. From live, `P` plays back the wall, or the camera in full view, and a tile's clock button plays back that one camera. Cameras with no recorder are dimmed in the list, and a right click on the footage holds the controls.
 
+To find a moment without watching for it, press `T` in one camera's playback, or on a wall with its tile selected. The picture gives way to 24 stills across the stretch the timeline shows, a whole day to begin with. Pick a still to see 24 more between it and the next one. Once they are a few seconds apart, picking one plays from there, and the small play button under any still does that at once. `Esc` steps back out. Changing the camera or the day keeps the stretch, so you can check the same hour elsewhere.
+
 To keep footage, press `I` where a clip should start and `O` where it should end, or use Start and End in the bar, then choose Save clip. On a wall it saves the selected tile's camera. You get an ordinary MP4 at the recorder's own quality, HD unless you picked SD, with no transcoding. It starts on the key frame at or just before your mark, because a picture can't be decoded from anywhere else. Gaps in the recording close up, so a clip across one runs shorter than the stretch you marked. The marks stay when you step to another camera, which makes it quick to save the same stretch from several.
 
 Snapshots and clips are named after the camera and the time of the footage.
@@ -80,9 +83,11 @@ Copy link to this moment gives an address that opens there: `?view=group:yard&re
 | `Enter`, double click | Open the selected tile alone, same moment                    |
 | `[`, `]`              | Previous or next page, or for one camera the next camera     |
 | `S`                   | Save a snapshot of the selected tile                         |
+| `T`                   | Look through stills of the camera, or the selected tile's    |
 | `I`, `O`              | Start and end a clip at this moment                          |
 | `+`, `-`, `0`         | Zoom in and out in full view, and back to the whole picture  |
-| `Esc`                 | From one camera back to the wall, from the wall back to live |
+| `Esc`                 | From stills back to the picture, one stretch at a time       |
+|                       | From one camera back to the wall, from the wall back to live |
 | `P`                   | Back to live                                                 |
 
 In `config.json` a recorder goes in `recorders`, and a camera points at it with `"replay": { "recorder": "<id>", "channel": 6 }`. Set `replay` by hand when a camera's stream doesn't name its channel.
@@ -91,6 +96,7 @@ What to expect:
 
 - It is tested on one model, the Magic-U 4M 32. Password login follows the vendor client's scheme but hasn't been tried, so open an issue if it fails.
 - A wall plays up to 32 cameras from one recorder connection. Cameras on different recorders each get their own, and those clocks are only as close as the recorders' own. It doesn't play in reverse.
+- Stills open their own connection too, and use the small stream. The browser turns them into pictures, because the server has no decoder. On a recorder reached over a VPN, a set of 24 took about 8 seconds, with the first after 2.
 - A clip opens its own connection to the recorder and is built in the server's memory, two at a time at most. Closing the page stops it.
 - Gaps in a motion-recorded channel are skipped, not played. Footage from the last few seconds isn't readable yet, so a replay that catches up with the present stops there until you press play again.
 - Speed depends on the link. 8x on the big stream needs about 22 Mbit/s from the recorder to the viewer. Switch to SD if the picture keeps waiting.
@@ -143,7 +149,7 @@ GO2RTC_URL=http://127.0.0.1:1984 bun run dev   # app on :5173, API on :8090
 bun run typecheck && bun run lint && bun run test && bun run build
 ```
 
-`bun run e2e` drives the demo stack in Chrome and needs Node and a local Chrome. Its last part sets a throwaway password on the demo and takes it off again.
+`bun run e2e` drives the demo stack in Chrome and needs Node and a local Chrome. Its last part sets a throwaway password on the demo and takes it off again. `CAMWALL_BROWSER=webkit node e2e/stills.mjs` checks stills in Safari's engine, once `bunx playwright-core install webkit` has fetched it.
 
 If Docker already uses port 8090, put `PORT=8091` in `.env.local` before running
 `bun run start` or `bun run dev`. Bun loads this local file automatically; the

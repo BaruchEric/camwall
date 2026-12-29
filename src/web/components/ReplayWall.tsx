@@ -148,6 +148,7 @@ export function ReplayWall({
 	controls,
 	onSelect,
 	onOpen,
+	onStills,
 	onClose,
 }: {
 	wall: WallState;
@@ -160,6 +161,8 @@ export function ReplayWall({
 	onSelect: (index: number | null) => void;
 	/** One camera in full view, at the same moment. */
 	onOpen: (camera: CameraId) => void;
+	/** The same, opening on that camera's stills. */
+	onStills: (camera: CameraId) => void;
 	onClose: () => void;
 }) {
 	const grid = useRef<HTMLDivElement>(null);
@@ -253,6 +256,7 @@ export function ReplayWall({
 			setRate,
 			setQuality: setChoice,
 			step: () => undefined,
+			stills: () => undefined,
 			video: videoOf,
 		}),
 		[day, position, now, paused, rate, choice, toggle, seek, setRate, videoOf],
@@ -262,7 +266,10 @@ export function ReplayWall({
 		if (selectedCamera?.hasReplay) onOpen(selectedCamera.id);
 	}, [selectedCamera, onOpen]);
 
+	const stills = clipCamera ? () => onStills(clipCamera.id) : undefined;
+
 	usePlaybackKeys(playback, {
+		t: stills,
 		s: snapshot,
 		i: () => mark("from"),
 		o: () => mark("to"),
@@ -359,6 +366,7 @@ export function ReplayWall({
 				clock
 				onMark={mark}
 				onSnapshot={selectedCamera?.hasReplay ? snapshot : null}
+				stills={stills ? { open: false, toggle: stills } : null}
 				closeLabel="Leave playback"
 				onClose={onClose}
 			/>

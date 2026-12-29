@@ -68,6 +68,7 @@ const SHORTCUTS: { title: string; keys: [string, string][] }[] = [
 			["[ and ]", "Previous and next page, or in full view the camera, same moment"],
 			["S", "Save a snapshot of the selected tile"],
 			["I and O", "Start and end a clip at this moment"],
+			["T", "Look through stills of the selected tile's camera"],
 			["+, - and 0", "Zoom in and out in full view, and back to the whole picture"],
 			["Esc", "From full view back to the wall, from the wall back to live"],
 			["P", "Back to live"],
@@ -121,7 +122,7 @@ function refFromUrl(state: AppState): ViewRef {
 }
 
 /** Playback, when it is on: the camera in full view, or null for the whole wall. */
-type Playback = { camera: CameraId | null };
+type Playback = { camera: CameraId | null; stills?: boolean };
 
 /**
  * A link can open playback: ?replay= for the wall, ?replay=<camera> for one camera, and
@@ -224,9 +225,9 @@ export function Workspace({
 
 	/** One camera's recordings, or the wall's when null, at the moment playback is at now. */
 	const showReplay = useCallback(
-		(camera: CameraId | null) => {
+		(camera: CameraId | null, stills = false) => {
 			if (inPlayback) setReplayAt((previous) => momentNow() ?? previous);
-			setPlayback({ camera });
+			setPlayback({ camera, stills });
 		},
 		[inPlayback, momentNow],
 	);
@@ -623,6 +624,7 @@ export function Workspace({
 					clip.save({ id: camera, name }, small ? "sub" : "main");
 				},
 				open: (camera) => showReplay(camera),
+				stills: (camera) => (replayCamera ? controls()?.stills() : showReplay(camera, true)),
 				close: () => (replayCamera ? showReplay(null) : leaveReplay()),
 				live: (camera) => {
 					leaveReplay();
@@ -786,6 +788,7 @@ export function Workspace({
 							cameras={stepCameras}
 							at={replayAt}
 							clip={clip}
+							stillsFirst={playback?.stills === true}
 							controls={replayControls}
 							onCamera={(camera) => setPlayback({ camera })}
 							onClose={() => showReplay(null)}
@@ -800,7 +803,8 @@ export function Workspace({
 							clip={clip}
 							controls={replayControls}
 							onSelect={(index) => dispatch({ type: "select", index })}
-							onOpen={showReplay}
+							onOpen={(camera) => showReplay(camera)}
+							onStills={(camera) => showReplay(camera, true)}
 							onClose={leaveReplay}
 						/>
 					) : state.cameras.length === 0 ? (
@@ -834,7 +838,7 @@ export function Workspace({
 							onChoice={(camera, choice) =>
 								setChoices((previous) => new Map(previous).set(camera, choice))
 							}
-							onReplay={showReplay}
+							onReplay={(camera) => showReplay(camera)}
 						/>
 					)}
 				</main>

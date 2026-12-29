@@ -418,6 +418,55 @@ describe("recorders", () => {
 		expect(ms).toBeLessThan(4000);
 	});
 
+	const stillsOf = (body: object) =>
+		fetch(`${base}/api/replay/stills`, { method: "POST", body: JSON.stringify(body) });
+
+	test("stills come one line to a slot, and say which had nothing recorded", async () => {
+		// 01:00 to 01:24, a minute each, on a camera that records the first ten of an hour.
+		const response = await stillsOf({
+			camera: "yard",
+			day: await today(),
+			from: 3_600_000,
+			to: 5_040_000,
+		});
+		expect(response.status).toBe(200);
+		const lines = (await response.text())
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		expect(lines.map((line) => line.slot)).toEqual(Array.from({ length: 24 }, (_, i) => i));
+		expect(lines.map((line) => line.picture !== null)).toEqual(
+			Array.from({ length: 24 }, (_, i) => i < 10),
+		);
+		const file = Buffer.from(lines[3].picture.mp4, "base64");
+		expect(file.toString("latin1", 4, 8)).toBe("ftyp");
+	});
+
+	test("stills refuse a bad stretch and a camera with no recorder", async () => {
+		const ask = async (body: object) =>
+			(await stillsOf({ camera: "yard", day: "2026-11-06", from: 0, to: 86_400_000, ...body }))
+				.status;
+		expect(await ask({ to: 59_999 })).toBe(400);
+		expect(await ask({ to: 86_400_001 })).toBe(400);
+		expect(await ask({ day: "yesterday" })).toBe(400);
+		expect(await ask({ camera: "door" })).toBe(404);
+	});
+
+	test("viewers who leave give their place back", async () => {
+		const day = await today();
+		for (let i = 0; i < 6; i++) {
+			const leaving = new AbortController();
+			const response = await fetch(`${base}/api/replay/stills`, {
+				method: "POST",
+				body: JSON.stringify({ camera: "yard", day, from: 0, to: 86_400_000 }),
+				signal: leaving.signal,
+			});
+			expect(response.status).toBe(200);
+			leaving.abort();
+			await Bun.sleep(50);
+		}
+	});
+
 	test("a clip refuses a bad stretch and a camera with no recorder", async () => {
 		const ask = async (query: string) => (await clipOf(query)).status;
 		const rest = "day=2026-11-06&quality=sub";

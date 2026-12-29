@@ -18,6 +18,7 @@ import {
 	FolderPlus,
 	Grid2x2Plus,
 	History,
+	Images,
 	LayoutGrid,
 	Link,
 	type LucideIcon,
@@ -238,6 +239,8 @@ export type ReplayCommands = {
 	saveClip: (camera: CameraId) => void;
 	/** One camera in full view, at the same moment. */
 	open: (camera: CameraId) => void;
+	/** Stills of that camera, to find a moment by eye. */
+	stills: (camera: CameraId) => void;
 	/** What Esc does: from one camera back to the wall, from the wall back to live. */
 	close: () => void;
 	/** That camera live in full view. */
@@ -1194,6 +1197,13 @@ function replayMenu(ctx: MenuContext, replay: ReplayMenu, tile: CameraId | null)
 		});
 	}
 	if (camera) {
+		nodes.push({
+			kind: "action",
+			label: "Look through stills",
+			icon: Images,
+			keys: "T",
+			run: () => commands.stills(camera),
+		});
 		const framed = replay.hasFrame(camera);
 		nodes.push({
 			kind: "action",

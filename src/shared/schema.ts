@@ -217,6 +217,31 @@ export type ClipRequest = z.infer<typeof ClipRequest>;
 /** How long the finished clip runs, which gaps in the footage can make shorter than asked. */
 export const CLIP_LENGTH_HEADER = "X-Clip-Ms";
 
+/** Part of a day, in milliseconds after midnight. */
+export type DayRange = { from: number; to: number };
+
+/** Shorter than this and neighbouring stills would be the same picture. */
+export const MIN_STILLS_MS = 60_000;
+
+export const StillsRequest = z
+	.object({ camera: CameraId, day: Day, from: DayMs, to: DayMs })
+	.refine(({ from, to }) => to - from >= MIN_STILLS_MS, "Stills need a minute of footage or more");
+export type StillsRequest = z.infer<typeof StillsRequest>;
+
+/**
+ * One line of the answer to a request for stills. `mp4` is a file with a single picture in it,
+ * in base64, because the server can't decode video and every browser can. Null means nothing
+ * was recorded in that slot.
+ */
+export const StillLine = z.union([
+	z.object({
+		slot: z.number().int().min(0),
+		picture: z.object({ ms: DayMs, mp4: z.string() }).nullable(),
+	}),
+	z.object({ error: z.string() }),
+]);
+export type StillLine = z.infer<typeof StillLine>;
+
 /**
  * One replay socket carries several cameras, at most this many at once. Each binary message
  * starts with its track, one byte, and a socket never gives the same track to two cameras.

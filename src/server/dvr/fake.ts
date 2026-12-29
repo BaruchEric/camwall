@@ -51,6 +51,10 @@ export function isRecorded(channel: number, minuteOfDay: number): boolean {
 	return channel !== 2 || minuteOfDay % HOUR_MINUTES < 10;
 }
 
+/** Channel 32 has every minute marked but only its last 15 seconds, like a motion recording. */
+const hasFrame = (channel: number, ms: number) =>
+	isRecorded(channel, Math.floor(ms / 60_000)) && (channel !== 32 || ms % 60_000 >= 45_000);
+
 function minuteMasks(hour: number): Buffer {
 	const table = Buffer.alloc(512);
 	for (let channel = 1; channel <= CHANNELS; channel++) {
@@ -189,7 +193,7 @@ class Session {
 			const index = Math.round(ms / FRAME_MS) % clips.length;
 			const frame = clips[index];
 			for (const channel of this.#channels) {
-				if (!frame || !isRecorded(channel, Math.floor(ms / 60_000))) continue;
+				if (!frame || !hasFrame(channel, ms)) continue;
 				const head = Buffer.alloc(16);
 				head.writeUInt32BE(ms, 0);
 				head.writeUInt16BE(this.#quality === "main" ? 1280 : 640, 4);

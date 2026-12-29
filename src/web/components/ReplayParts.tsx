@@ -3,6 +3,7 @@ import {
 	Camera as CameraIcon,
 	ChevronLeft,
 	ChevronRight,
+	Images,
 	Pause,
 	Play,
 	RotateCcw,
@@ -255,6 +256,7 @@ export function ReplayBar({
 	clock,
 	onMark,
 	onSnapshot,
+	stills,
 	closeLabel,
 	onClose,
 	children,
@@ -269,6 +271,8 @@ export function ReplayBar({
 	clock: boolean;
 	onMark: (end: "from" | "to") => void;
 	onSnapshot: (() => void) | null;
+	/** Null on a wall with no tile selected, because stills are one camera's. */
+	stills: { open: boolean; toggle: () => void } | null;
 	closeLabel: string;
 	onClose: () => void;
 	children?: ReactNode;
@@ -400,6 +404,18 @@ export function ReplayBar({
 			>
 				{quality}
 			</button>
+			{stills && (
+				<button
+					type="button"
+					className={stills.open ? "tool tool-on" : "tool"}
+					aria-label="Look through stills"
+					aria-pressed={stills.open}
+					title="Look through stills to find a moment (T)"
+					onClick={stills.toggle}
+				>
+					<Images size={17} />
+				</button>
+			)}
 			{onSnapshot && (
 				<button
 					type="button"
@@ -433,6 +449,8 @@ export function usePlaybackKeys(
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
 			if (keysTaken(event)) return;
+			// Space presses the still that has the focus, the way it does on any button.
+			if (event.key === " " && document.activeElement?.closest(".stills button")) return;
 			const run = keys[event.key];
 			if (run) run();
 			else if (event.key === " ") toggle();
