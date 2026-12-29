@@ -1,3 +1,5 @@
+import { noteClose } from "@/web/lib/signedout";
+
 export type PlayerState = "idle" | "waiting" | "connecting" | "live" | "retrying";
 
 export type PlayerStats = { kbps: number; width: number; height: number };
@@ -213,7 +215,8 @@ export class MsePlayer {
 			pump();
 		};
 
-		socket.onclose = () => {
+		socket.onclose = (event) => {
+			noteClose(event);
 			if (this.#socket === socket) this.#reconnect();
 		};
 

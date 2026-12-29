@@ -29,6 +29,7 @@ import {
 const id = (value: string) => CameraId.parse(value);
 
 const state = AppState.parse({
+	login: false,
 	recorders: [],
 	cameras: ["a", "b", "c", "d", "e"].map((name, i) => ({
 		id: name,
@@ -488,7 +489,13 @@ describe("wall menu", () => {
 	});
 
 	test("with no cameras it points at adding some", () => {
-		const empty = AppState.parse({ cameras: [], groups: [], views: [], recorders: [] });
+		const empty = AppState.parse({
+			cameras: [],
+			groups: [],
+			views: [],
+			recorders: [],
+			login: false,
+		});
 		const { ctx } = harness({ state: empty, wall: initialWall({ kind: "all" }, empty) });
 		expect(labels(buildMenu({ kind: "wall" }, ctx).nodes)[0]).toBe("Add cameras");
 	});

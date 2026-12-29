@@ -5,10 +5,12 @@ import { NothingRecorded, readClip } from "@/server/clip";
 import { mergeSpans, readChannelSpans, readDays, testRecorder } from "@/server/dvr/client";
 import { type Go2rtc, streamName } from "@/server/go2rtc";
 import { log } from "@/server/log";
+import { type Login, signedOut } from "@/server/login";
 import { discover } from "@/server/onvif";
 import { type RecorderPart, type ReplayChannel, ReplayMux } from "@/server/replay";
 import type { Store } from "@/server/store";
 import {
+	type AppState,
 	applyPatch,
 	type Camera,
 	CameraId,
@@ -19,6 +21,8 @@ import {
 	Day,
 	DiscoverRequest,
 	ImportRequest,
+	LoginChange,
+	LoginRequest,
 	linkCameras,
 	MAX_REPLAY_TRACKS,
 	NewRecorder,
@@ -26,6 +30,7 @@ import {
 	type Recorder,
 	RecorderId,
 	ReplayCommand,
+	SIGNED_OUT,
 	StatePatch,
 	toPublic,
 	uniqueSlug,
@@ -37,6 +42,12 @@ const MAX_BUFFERED = 8 * 1024 * 1024;
 
 /** Clips built at once. Each one holds its footage in memory and a recorder connection. */
 const MAX_CLIPS = 2;
+
+/** From a change of password to closing the sockets opened before it. */
+const SIGN_OUT_MS = 500;
+
+/** All of the API a signed-out browser may use. */
+const OPEN_ROUTES = new Set(["POST /api/login", "POST /api/logout"]);
 
 const CSP = [
 	"default-src 'self'",
@@ -68,12 +79,22 @@ export type SocketData = LiveSocket | ReplaySocket;
 
 export type AppDeps = {
 	store: Store;
+	login: Login;
 	go2rtc: Go2rtc;
 	staticDir: string;
 	allowedOrigins: readonly string[];
 };
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
+
+function withCookies(response: Response, cookies: readonly string[]): Response {
+	for (const cookie of cookies) response.headers.append("Set-Cookie", cookie);
+	return response;
+}
+
+/** The proxy that adds https talks plain http to this server, but the browser's Origin says so. */
+const overHttps = (request: Request) =>
+	request.headers.get("origin")?.startsWith("https://") ?? false;
 
 const problem = (message: string, status: number) => json({ error: message }, status);
 
@@ -147,9 +168,47 @@ function firstIssue(error: z.ZodError): string {
 	return issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message;
 }
 
-export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps) {
+export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: AppDeps) {
 	const root = normalize(staticDir);
 	let clips = 0;
+	const sockets = new Set<ServerWebSocket<SocketData>>();
+
+	const view = (config: Config): AppState => ({ ...toPublic(config), login: login.on });
+
+	const refused = (why: "wrong" | "busy") =>
+		why === "wrong"
+			? problem("Wrong password", 403)
+			: problem("Too many tries at once. Wait a moment.", 429);
+
+	async function signIn(request: Request): Promise<Response> {
+		const asked = LoginRequest.safeParse(await readJson(request));
+		if (!asked.success) return problem("Enter the password", 400);
+		if (!login.on) return json({ ok: true });
+		const checked = await login.check(asked.data.password);
+		if (checked !== "ok") {
+			log.warn("login refused", { why: checked });
+			return refused(checked);
+		}
+		return withCookies(json({ ok: true }), [login.signIn({ secure: overHttps(request) })]);
+	}
+
+	async function changeLogin(request: Request): Promise<Response> {
+		const asked = LoginChange.safeParse(await readJson(request));
+		if (!asked.success) return problem(asked.error.issues[0]?.message ?? "Invalid request", 400);
+		const changed = await login.change(asked.data);
+		if (changed !== "ok") return refused(changed);
+		log.info("login changed", { on: login.on });
+		// Pages already playing hold sockets from before. The wait lets this browser store its new
+		// cookie first, so its own tiles come straight back.
+		const before = [...sockets];
+		setTimeout(() => {
+			for (const ws of before) ws.close(SIGNED_OUT, "signed out");
+		}, SIGN_OUT_MS);
+		return withCookies(
+			json(view(store.config)),
+			login.on ? [login.signIn({ secure: overHttps(request) })] : signedOut(),
+		);
+	}
 
 	async function clip(request: Request, server: Server<SocketData>): Promise<Response> {
 		const asked = ClipRequest.safeParse(await readJson(request));
@@ -211,13 +270,22 @@ export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps)
 		// A POST, because a long clip takes most of a minute to read and proxies cut off a slow GET.
 		if (route === "POST /api/replay/clip") return clip(request, server);
 
-		if (route === "GET /api/state") return json(toPublic(store.config));
+		if (route === "POST /api/login") return signIn(request);
+		if (route === "PUT /api/login") return changeLogin(request);
+		if (route === "POST /api/logout") {
+			return withCookies(json({ ok: true }), signedOut());
+		}
+
+		if (route === "GET /api/state") {
+			const renewed = login.renew(request);
+			return withCookies(json(view(store.config)), renewed ? [renewed] : []);
+		}
 
 		if (route === "PUT /api/state") {
 			const patch = StatePatch.safeParse(await readJson(request));
 			if (!patch.success) return problem(firstIssue(patch.error), 400);
 			const next = await store.update((config) => applyPatch(config, patch.data));
-			return json(toPublic(next));
+			return json(view(next));
 		}
 
 		if (route === "POST /api/cameras") {
@@ -243,7 +311,7 @@ export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps)
 					cameras: config.recorders.reduce((list, r) => linkCameras(list, r), all),
 				};
 			});
-			return json(toPublic(next), 201);
+			return json(view(next), 201);
 		}
 
 		const remove = /^\/api\/cameras\/([^/]+)$/.exec(pathname);
@@ -252,7 +320,7 @@ export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps)
 				...config,
 				cameras: config.cameras.filter((c) => c.id !== remove[1]),
 			}));
-			return json(toPublic(next));
+			return json(view(next));
 		}
 
 		if (route === "POST /api/discover") {
@@ -285,7 +353,7 @@ export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps)
 					cameras: linkCameras(config.cameras, recorder),
 				};
 			});
-			return json(toPublic(next), 201);
+			return json(view(next), 201);
 		}
 
 		const forget = /^\/api\/recorders\/([^/]+)$/.exec(pathname);
@@ -294,7 +362,7 @@ export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps)
 				...config,
 				recorders: config.recorders.filter((r) => r.id !== forget[1]),
 			}));
-			return json(toPublic(next));
+			return json(view(next));
 		}
 
 		if (route === "GET /api/replay/days" || route === "GET /api/replay/spans") {
@@ -398,6 +466,7 @@ export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps)
 
 	const websocket: WebSocketHandler<SocketData> = {
 		open(ws: ServerWebSocket<SocketData>) {
+			sockets.add(ws);
 			const { data } = ws;
 			if (data.kind === "replay") {
 				openReplaySocket(ws, data);
@@ -439,6 +508,7 @@ export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps)
 			else data.hello = message;
 		},
 		close(ws: ServerWebSocket<SocketData>) {
+			sockets.delete(ws);
 			const { data } = ws;
 			if (data.kind === "replay") data.session?.stop();
 			else data.upstream?.close();
@@ -458,8 +528,13 @@ export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps)
 			log.warn("refused origin", { origin: request.headers.get("origin"), pathname });
 			return problem("Origin not allowed", 403);
 		}
+		const isApi = pathname.startsWith("/api/");
+		const open = OPEN_ROUTES.has(`${request.method} ${pathname}`);
+		if ((isSocket || isApi) && !open && !login.allows(request)) {
+			return json({ error: "Log in to Camwall first", login: true }, 401);
+		}
 		if (isSocket) return upgrade(request, server, url);
-		if (pathname.startsWith("/api/")) {
+		if (isApi) {
 			try {
 				return await api(request, server, url);
 			} catch (error) {

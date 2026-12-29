@@ -95,6 +95,25 @@ ul {
 	color: var(--dim);
 }
 
+.login {
+	display: grid;
+	gap: 10px;
+	width: min(300px, calc(100vw - 32px));
+	color: var(--text);
+}
+
+.login h1 {
+	font: 600 20px / 1.2 var(--ui);
+}
+
+.login .button {
+	justify-self: start;
+}
+
+.login-form {
+	max-width: 320px;
+}
+
 .banner {
 	position: fixed;
 	z-index: 40;

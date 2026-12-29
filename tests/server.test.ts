@@ -7,6 +7,7 @@ import type { Server } from "bun";
 import { createApp, originAllowed, type SocketData } from "@/server/app";
 import { startFakeRecorder } from "@/server/dvr/fake";
 import { Go2rtc } from "@/server/go2rtc";
+import { Login } from "@/server/login";
 import { Store } from "@/server/store";
 import { CameraId } from "@/shared/schema";
 
@@ -62,6 +63,7 @@ beforeAll(async () => {
 		hostname: "127.0.0.1",
 		...createApp({
 			store,
+			login: await Login.open({ dir }),
 			go2rtc,
 			staticDir: join(dir, "www"),
 			allowedOrigins: ["https://wall.example"],

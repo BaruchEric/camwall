@@ -18,6 +18,7 @@ Most recorders ship a Windows client or a plugin that stopped working years ago.
 - **Playback.** Plays a recorder's own archive at full quality, with a calendar, a timeline of what was recorded, speeds to 8x, and a keystroke to follow the same moment onto the next camera. See [Playback](#playback) for the recorders it knows.
 - **Clips.** Mark a start and an end in playback and save that stretch as an MP4, up to five minutes.
 - **Zoom.** In full view, live or playback, the wheel or a pinch zooms up to 8x and a drag moves around.
+- **Login.** One password in front of the whole thing, if you set one. See [Security](#security).
 - **Phones.** The camera list becomes a drawer and the wall scrolls in two columns.
 - **Right-click menus.** Every tile, camera, group, view and bar has one, and it changes with what you clicked: a lost camera leads with reconnecting, an empty tile lists what the wall is missing, and a camera's menu holds a small copy of the wall with live frames, so you can press the tile it should go on. Hold a finger down on a phone. Shift + right click gets the browser's own menu.
 
@@ -53,7 +54,7 @@ The host running Camwall must be able to reach the cameras' RTSP port. Streams m
 | ------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------- |
 | `CAMWALL_PORT`            | `8090`               | Port on the host, in `compose.yaml`                                                                   |
 | `CAMWALL_ALLOWED_ORIGINS` | empty                | Comma-separated origins allowed besides the page's own host, for a reverse proxy that rewrites `Host` |
-| `CAMWALL_DATA`            | `/data`              | Where `config.json` lives                                                                             |
+| `CAMWALL_DATA`            | `/data`              | Where `config.json` and `login.json` live                                                             |
 | `GO2RTC_URL`              | `http://go2rtc:1984` | The go2rtc API                                                                                        |
 
 ## Playback
@@ -96,10 +97,16 @@ What to expect:
 
 ## Security
 
-**Camwall has no login.** Anyone who reaches the page can watch every camera, browse every recording the recorder still holds, and change the setup. The compose file binds to `127.0.0.1` for that reason. To share it, put it behind a VPN such as Tailscale, or behind a reverse proxy that does authentication. Don't publish it to the internet as it stands.
+**The login is off until you set a password.** Until then, anyone who reaches the page can watch every camera, browse every recording the recorder still holds, and change the setup. Set one in Settings, Login. Everyone shares the one password, and it opens everything: there are no accounts and no view-only access.
+
+A device stays logged in for 90 days, counted again from each visit. Changing the password logs every other device out and cuts the video they are playing. If you forget it, delete `login.json` from the data volume and restart Camwall, which turns the login off.
+
+The compose file binds to `127.0.0.1`. To share Camwall, put it behind something that adds https, such as Tailscale or a reverse proxy, because plain http sends the password and the video in the clear. I wouldn't put it straight on the internet even with a password.
 
 What it does protect:
 
+- With a password set, the server refuses the whole API and every video socket without a session. Only the page itself, its health check, and logging in and out stay open.
+- The password is stored as an Argon2 hash in `login.json`, mode 600. Scripts can't read the session cookie. Guesses are checked one at a time, with a second's wait after a wrong one.
 - go2rtc has no published port, because its API can run commands. Only the Camwall server talks to it.
 - Browsers name a camera and a quality, never a stream source. The server maps that to a go2rtc stream, and it forwards nothing from the browser except the codec list.
 - New cameras must be `rtsp://` or `rtsps://` addresses. `exec:`, `ffmpeg:` and `#` options are refused, in the API and in `config.json`.
@@ -136,7 +143,7 @@ GO2RTC_URL=http://127.0.0.1:1984 bun run dev   # app on :5173, API on :8090
 bun run typecheck && bun run lint && bun run test && bun run build
 ```
 
-`bun run e2e` drives the demo stack in Chrome and needs Node and a local Chrome.
+`bun run e2e` drives the demo stack in Chrome and needs Node and a local Chrome. Its last part sets a throwaway password on the demo and takes it off again.
 
 If Docker already uses port 8090, put `PORT=8091` in `.env.local` before running
 `bun run start` or `bun run dev`. Bun loads this local file automatically; the

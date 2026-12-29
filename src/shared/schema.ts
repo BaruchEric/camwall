@@ -107,6 +107,8 @@ export const AppState = z.object({
 	groups: z.array(Group),
 	views: z.array(View),
 	recorders: z.array(PublicRecorder),
+	/** Whether Camwall asks for a password. */
+	login: z.boolean(),
 });
 export type AppState = z.infer<typeof AppState>;
 
@@ -116,6 +118,31 @@ export const StatePatch = z.object({
 	views: z.array(View).max(64),
 });
 export type StatePatch = z.infer<typeof StatePatch>;
+
+const MAX_PASSWORD = 200;
+export const MIN_PASSWORD = 8;
+
+export const LoginRequest = z.object({ password: z.string().min(1).max(MAX_PASSWORD) });
+
+/** `current` is null while no password is set. A null `next` turns the login off. */
+export const LoginChange = z.object({
+	current: z.string().max(MAX_PASSWORD).nullable(),
+	next: z
+		.string()
+		.min(MIN_PASSWORD, `Use at least ${MIN_PASSWORD} characters`)
+		.max(MAX_PASSWORD)
+		.nullable(),
+});
+export type LoginChange = z.infer<typeof LoginChange>;
+
+/**
+ * Marks a refusal as Camwall's own. A proxy in front can answer 401 too, and Camwall's password
+ * would be no use there.
+ */
+export const LoginNeeded = z.object({ login: z.literal(true) });
+
+/** How the server closes a video socket whose session ended with a change of password. */
+export const SIGNED_OUT = 4401;
 
 export const NewCamera = z.object({
 	name: Name,
@@ -229,7 +256,7 @@ export function emptyConfig(): Config {
 	return { version: 1, cameras: [], groups: [], views: [], recorders: [] };
 }
 
-export function toPublic(config: Config): AppState {
+export function toPublic(config: Config): Omit<AppState, "login"> {
 	return {
 		cameras: config.cameras.map(({ id, name, groupId, sub, replay }) => ({
 			id,

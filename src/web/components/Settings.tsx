@@ -7,12 +7,20 @@ import {
 	NewRecorder,
 	uniqueSlug,
 } from "@/shared/schema";
+import { LoginTab } from "@/web/components/Login";
 import { ConfirmButton, Dialog, NameField } from "@/web/components/ui";
 import { api } from "@/web/lib/api";
 import { foundMenu, type MenuSpec } from "@/web/lib/menus";
 import { menuId } from "@/web/lib/wall";
 
-export const SETTINGS_TABS = ["Cameras", "Groups", "Views", "Add cameras", "Recorders"] as const;
+export const SETTINGS_TABS = [
+	"Cameras",
+	"Groups",
+	"Views",
+	"Add cameras",
+	"Recorders",
+	"Login",
+] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 /** Opens a menu whose items only this form knows about. */
@@ -578,6 +586,7 @@ export function SettingsDialog({
 						<ManualForm state={state} onAdded={onLoaded} />
 					</div>
 				)}
+				{tab === "Login" && <LoginTab on={state.login} onLoaded={onLoaded} />}
 				{tab === "Recorders" && <RecordersTab state={state} onLoaded={onLoaded} />}
 			</div>
 		</Dialog>

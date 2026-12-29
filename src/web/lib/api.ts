@@ -6,6 +6,8 @@ import {
 	type DiscoveredCamera,
 	type DiscoverRequest,
 	DiscoverResponse,
+	type LoginChange,
+	LoginNeeded,
 	type NewCamera,
 	type NewRecorder,
 	ReplayDays,
@@ -15,7 +17,19 @@ import {
 
 const ErrorBody = z.object({ error: z.string() });
 
+type Listener = () => void;
+const lockedListeners = new Set<Listener>();
+
+/** Tells `listener` whenever the server wants a password. Returns the way to stop. */
+export function onLocked(listener: Listener): Listener {
+	lockedListeners.add(listener);
+	return () => void lockedListeners.delete(listener);
+}
+
 function problemIn(body: unknown, status: number): Error {
+	if (status === 401 && LoginNeeded.safeParse(body).success) {
+		for (const listener of lockedListeners) listener();
+	}
 	const parsed = ErrorBody.safeParse(body);
 	return new Error(parsed.success ? parsed.data.error : `The server answered ${status}`);
 }
@@ -41,7 +55,14 @@ const send = (method: string, body: unknown): RequestInit => ({
 	body: JSON.stringify(body),
 });
 
+const Done = z.object({ ok: z.literal(true) });
+
 export const api = {
+	login: (password: string) =>
+		call({ path: "/api/login", schema: Done, init: send("POST", { password }) }),
+	changeLogin: (body: LoginChange) =>
+		call({ path: "/api/login", schema: AppState, init: send("PUT", body) }),
+	logout: () => call({ path: "/api/logout", schema: Done, init: send("POST", {}) }),
 	state: () => call({ path: "/api/state", schema: AppState }),
 	saveState: (patch: StatePatch) =>
 		call({ path: "/api/state", schema: AppState, init: send("PUT", patch) }),

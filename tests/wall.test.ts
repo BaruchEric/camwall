@@ -11,6 +11,7 @@ import {
 } from "@/web/lib/wall";
 
 const state = AppState.parse({
+	login: false,
 	recorders: [],
 	cameras: ["a", "b", "c", "d", "e"].map((id, i) => ({
 		id,

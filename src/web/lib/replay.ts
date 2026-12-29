@@ -9,6 +9,7 @@ import {
 	type ReplayRate,
 } from "@/shared/schema";
 import { mediaSource } from "@/web/lib/player";
+import { noteClose } from "@/web/lib/signedout";
 import { clampDay, covers, nextRange } from "@/web/lib/timeline";
 
 export type ReplayState = "opening" | "playing" | "paused" | "buffering" | "ended" | "failed";
@@ -302,7 +303,8 @@ export class ReplayPlayer {
 			this.#pump(track);
 		};
 
-		socket.onclose = () => {
+		socket.onclose = (event) => {
+			noteClose(event);
 			if (this.#socket !== socket) return;
 			this.#set("failed", "The connection to Camwall dropped.");
 		};
