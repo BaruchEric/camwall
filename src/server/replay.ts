@@ -329,14 +329,22 @@ export class ReplaySession {
 		for (const track of channel.tracks) this.#out.bytes(track, data);
 	}
 
-	#finish(): void {
-		if (this.#ended) return;
-		this.#ended = true;
+	/**
+	 * Sends the picture each channel holds back. One waits for the next to learn how long it
+	 * lasts, and where the footage stops or breaks off there is no next.
+	 */
+	#flush(): void {
 		for (const channel of this.#channels.values()) {
 			const held = channel.held;
 			channel.held = null;
 			if (held) this.#emit(channel, held, FALLBACK_FRAME_MS);
 		}
+	}
+
+	#finish(): void {
+		if (this.#ended) return;
+		this.#ended = true;
+		this.#flush();
 		this.#out.event({ type: "end" });
 	}
 
@@ -352,6 +360,8 @@ export class ReplaySession {
 			return true;
 		}
 		if (next <= this.#clock + QUIET_MS) return false;
+		// The move starts every channel over, so the last picture before the gap goes out first.
+		this.#flush();
 		this.#move(next, false);
 		return true;
 	}
@@ -365,7 +375,9 @@ export class ReplaySession {
 			return;
 		}
 		const ahead = this.#lastFrameMs === null ? 0 : this.#lastFrameMs - this.#playhead;
-		if (ahead >= LEAD_MS * this.#rate) return;
+		// Slow motion keeps the whole lead. A decoder holds its newest pictures back until more
+		// arrive, and a shorter lead would leave it waiting on them.
+		if (ahead >= LEAD_MS * Math.max(1, this.#rate)) return;
 		if (this.#skipSilence()) return;
 		this.#stuck = this.#clock === this.#lastClock ? this.#stuck + PULLS : 0;
 		this.#lastClock = this.#clock;

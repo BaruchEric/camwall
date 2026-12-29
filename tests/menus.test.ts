@@ -606,6 +606,7 @@ describe("playback menu", () => {
 				rate: (rate) => done.push(`rate ${rate}`),
 				quality: (quality) => done.push(`quality ${quality}`),
 				step: (delta) => done.push(`step ${delta}`),
+				frame: (direction) => done.push(`frame ${direction}`),
 				snapshot: (on) => done.push(`snapshot ${on}`),
 				copySnapshot: (on) => done.push(`copySnapshot ${on}`),
 				copyLink: () => done.push("copyLink"),
@@ -634,6 +635,8 @@ describe("playback menu", () => {
 		const { menu, done } = playback({ status: { playing: false } });
 		press(menu.nodes, "Play");
 		press(menu.nodes, "Back 10 seconds");
+		press(menu.nodes, "One picture back");
+		press(menu.nodes, "One picture forward");
 		press(menu.nodes, "Next camera, same moment");
 		press(menu.nodes, "Save snapshot");
 		press(menu.nodes, "Copy link to this moment");
@@ -643,10 +646,21 @@ describe("playback menu", () => {
 		const speed = find(menu.nodes, "Speed");
 		if (speed.kind !== "segment") throw new Error("Speed is not a segment");
 		expect(speed.value).toBe("1");
+		expect(speed.options.map((option) => option.label)).toEqual([
+			"¼x",
+			"½x",
+			"1x",
+			"2x",
+			"4x",
+			"8x",
+		]);
 		speed.pick("8");
+		speed.pick("0.25");
 		expect(done).toEqual([
 			"toggle",
 			"skip -10000",
+			"frame -1",
+			"frame 1",
 			"step 1",
 			"snapshot b",
 			"copyLink",
@@ -654,6 +668,7 @@ describe("playback menu", () => {
 			"live b",
 			"leave",
 			"rate 8",
+			"rate 0.25",
 		]);
 	});
 

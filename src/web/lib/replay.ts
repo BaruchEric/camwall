@@ -8,6 +8,14 @@ import {
 	ReplayEvent,
 	type ReplayRate,
 } from "@/shared/schema";
+import {
+	addFrame,
+	dropFramesBefore,
+	fragmentStart,
+	frameAt,
+	INTO_FRAME_MS,
+	trimPoint,
+} from "@/web/lib/frames";
 import { mediaSource } from "@/web/lib/player";
 import { noteClose } from "@/web/lib/signedout";
 import { clampDay, covers, nextRange } from "@/web/lib/timeline";
@@ -35,6 +43,11 @@ const STALLED_MARGIN = 1.2;
 const KEEP = 30;
 /** Seconds a track may wander from the playhead before it is put back in step. */
 const DRIFT = 0.3;
+/**
+ * A step back past the oldest video held asks for it again from this far before, so the picture
+ * wanted has a key frame ahead of it to be decoded from.
+ */
+const STEP_FETCH_MS = 3000;
 
 type Track = ReplayEntry & {
 	id: number;
@@ -47,6 +60,8 @@ type Track = ReplayEntry & {
 	clearing: boolean;
 	/** Its first picture since the last start or seek has arrived. */
 	landed: boolean;
+	/** Where each picture it holds starts, in milliseconds after midnight, in order. */
+	frames: number[];
 };
 
 function bufferedRanges(buffer: SourceBuffer | null): Range[] {
@@ -91,6 +106,13 @@ export class ReplayPlayer {
 	#discarding = false;
 	/** Until a track lands after a start or a seek, nothing knows where the playhead is. */
 	#landing = true;
+	/** Seconds. Where the seek under way should land, when the first picture to arrive won't do. */
+	#landAt: number | null = null;
+	/**
+	 * Where a picture starts, in milliseconds, when a step back from it found nothing recorded
+	 * just before. Asking again would fetch the same video to show the same picture.
+	 */
+	#floor: number | null = null;
 	#master: number | null = null;
 	/** Seconds. The playhead as last seen, for when the master goes. */
 	#time = 0;
@@ -187,19 +209,66 @@ export class ReplayPlayer {
 	}
 
 	seek(ms: number): void {
+		this.#floor = null;
+		this.#fetch(ms, ms, null);
+	}
+
+	/**
+	 * Starts over with video from `from`. The clock reads `shown` meanwhile. The playhead lands
+	 * on the first picture to arrive, or at `landAt` seconds once the video reaches that far.
+	 */
+	#fetch(from: number, shown: number, landAt: number | null): void {
 		this.#ended = false;
 		this.#landing = true;
+		this.#landAt = landAt;
 		this.#discarding = true;
-		this.#time = ms / 1000;
+		this.#time = shown / 1000;
 		for (const track of this.#tracks.values()) {
 			track.clearing = true;
 			track.landed = false;
 			track.queue = [];
+			track.frames = [];
 		}
 		this.#set("buffering");
-		this.#listener.onTime(ms);
-		this.#say({ type: "seek", ms: clampDay(ms) });
+		this.#listener.onTime(shown);
+		this.#say({ type: "seek", ms: clampDay(from) });
 		for (const track of this.#tracks.values()) this.#pump(track);
+	}
+
+	/**
+	 * Shows the picture after the one on show, or the one before, and holds it there. On a wall
+	 * every tile goes to the same instant, counted in the pictures of the camera that leads.
+	 */
+	stepFrame(direction: 1 | -1): void {
+		const lead = this.#landing ? null : this.#lead();
+		if (!lead) return;
+		if (!this.#paused || this.#state === "ended") this.setPaused(true);
+		const ranges = bufferedRanges(lead.buffer);
+		const here = frameAt(lead.frames, lead.video.currentTime * 1000 + 0.5);
+		const next = lead.frames[here + direction];
+		if (next !== undefined && covers(ranges, (next + INTO_FRAME_MS) / 1000, 0)) {
+			this.#show((next + INTO_FRAME_MS) / 1000);
+			return;
+		}
+		// Forward, the next picture is still on its way, or the footage ends here.
+		if (direction > 0) return;
+		// Back, the video before this was never fetched or has been let go, so it is asked for.
+		const start = lead.frames[Math.max(here, 0)] ?? Math.round(lead.video.currentTime * 1000);
+		const before = start - INTO_FRAME_MS;
+		if (before < 0 || start === this.#floor) return;
+		this.#fetch(Math.max(0, start - STEP_FETCH_MS), before, before / 1000);
+	}
+
+	/** Puts every track that holds `time` on it, without changing which of them leads. */
+	#show(time: number): void {
+		for (const track of this.#tracks.values()) {
+			if (track.landed && covers(bufferedRanges(track.buffer), time, 0)) {
+				track.video.currentTime = time;
+			}
+		}
+		this.#time = time;
+		this.#listener.onTime(Math.min(DAY_MS, Math.round(time * 1000)));
+		this.#report();
 	}
 
 	setRate(value: ReplayRate): void {
@@ -247,6 +316,7 @@ export class ReplayPlayer {
 			queue: [],
 			clearing: false,
 			landed: false,
+			frames: [],
 		};
 		this.#tracks.set(track.id, track);
 		return track;
@@ -299,7 +369,10 @@ export class ReplayPlayer {
 			const data = new Uint8Array(event.data);
 			const track = this.#tracks.get(data[0] ?? -1);
 			if (!track) return;
-			track.queue.push(data.subarray(1));
+			const picture = data.subarray(1);
+			const start = fragmentStart(picture);
+			if (start !== null) addFrame(track.frames, start);
+			track.queue.push(picture);
 			this.#pump(track);
 		};
 
@@ -343,6 +416,11 @@ export class ReplayPlayer {
 				break;
 			case "end":
 				this.#ended = true;
+				// Nothing more is coming, so a seek that waits for one picture takes what there is.
+				if (this.#landAt !== null) {
+					this.#landAt = null;
+					for (const track of this.#tracks.values()) this.#updated(track);
+				}
 				break;
 			case "error":
 				this.#set("failed", event.data.value);
@@ -357,19 +435,33 @@ export class ReplayPlayer {
 	#updated(track: Track): void {
 		const buffer = track.buffer;
 		if (this.#tracks.get(track.id) !== track) return;
-		if (buffer && !track.landed && !track.clearing && buffer.buffered.length > 0) {
+		const arrived = buffer && !track.landed && !track.clearing && buffer.buffered.length > 0;
+		if (arrived && !this.#awaited(track, buffer)) {
 			track.landed = true;
 			const first = buffer.buffered.start(0);
 			const { video } = track;
 			video.playbackRate = this.#rate;
 			if (this.#landing) {
-				// The first picture after a start or a seek sets the playhead.
+				// The first picture after a start or a seek sets the playhead, unless the seek
+				// named a moment and the video reaches it. Then it is the picture on show there.
+				const wanted = this.#landAt;
+				this.#landAt = null;
+				let at = first;
+				if (wanted !== null) {
+					// The last picture before that moment, which may sit on the far side of a gap.
+					const start = track.frames[frameAt(track.frames, wanted * 1000)];
+					if (start !== undefined && covers(bufferedRanges(buffer), start / 1000, 0)) {
+						at = (start + INTO_FRAME_MS) / 1000;
+					} else {
+						this.#floor = track.frames[0] ?? null;
+					}
+				}
 				this.#landing = false;
 				this.#master = track.id;
-				this.#time = first;
-				video.currentTime = first;
+				this.#time = at;
+				video.currentTime = at;
 				if (this.#paused) {
-					this.#listener.onTime(first * 1000);
+					this.#listener.onTime(Math.round(at * 1000));
 					this.#set("paused");
 				} else {
 					video.play().catch(() => undefined);
@@ -384,6 +476,20 @@ export class ReplayPlayer {
 		this.#pump(track);
 	}
 
+	/**
+	 * True while a seek that is to land on one moment still waits for this track's video to reach
+	 * it. The server sends on to that moment, past it, or says the footage has ended.
+	 */
+	#awaited(track: Track, buffer: SourceBuffer): boolean {
+		const wanted = this.#landAt;
+		if (!this.#landing || wanted === null) return false;
+		const { buffered } = buffer;
+		if (buffered.end(buffered.length - 1) <= wanted) return true;
+		// On a wall, a camera with nothing before that moment leaves the landing to one that has.
+		const before = (other: Track) => (other.frames[0] ?? Number.POSITIVE_INFINITY) <= wanted * 1000;
+		return !before(track) && [...this.#tracks.values()].some(before);
+	}
+
 	#pump(track: Track): void {
 		const buffer = track.buffer;
 		if (!buffer || buffer.updating) return;
@@ -396,9 +502,10 @@ export class ReplayPlayer {
 		}
 		const ranges = bufferedRanges(buffer);
 		const oldest = ranges[0]?.[0];
-		const time = track.video.currentTime;
-		if (oldest !== undefined && time - oldest > KEEP * 2) {
-			buffer.remove(oldest, time - KEEP);
+		const cut = trimPoint(ranges, track.video.currentTime, KEEP);
+		if (oldest !== undefined && cut !== null) {
+			buffer.remove(oldest, cut);
+			dropFramesBefore(track.frames, cut * 1000);
 			return;
 		}
 		if (track.queue.length === 0) return;
@@ -502,7 +609,9 @@ export class ReplayPlayer {
 		this.#say({ type: "at", ms });
 		this.#listener.onTime(ms);
 		const stalled = !video.paused && video.readyState < 3;
-		const margin = stalled ? STALLED_MARGIN : undefined;
+		// Held on one picture, the last of a stretch is as good as any. Playing, the playhead is
+		// about to run out of it, so the jump to the next stretch comes a little early.
+		const margin = stalled ? STALLED_MARGIN : this.#paused ? 0 : undefined;
 		if (!covers(bufferedRanges(buffer), time, margin)) {
 			// This camera has nothing here. Another that does takes the lead without a jump.
 			const other = [...this.#tracks.values()].find(

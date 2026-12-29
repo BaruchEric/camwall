@@ -10,6 +10,8 @@ import {
 	RotateCw,
 	ScanSearch,
 	Scissors,
+	StepBack,
+	StepForward,
 	X,
 } from "lucide-react";
 import {
@@ -23,6 +25,7 @@ import {
 import { REPLAY_RATES, type Span } from "@/shared/schema";
 import { Menu } from "@/web/components/ui";
 import { type ClipMarks, type ClipTool, clipState } from "@/web/lib/clip";
+import { rateName, rateText, stepRate } from "@/web/lib/frames";
 import { keysTaken } from "@/web/lib/hooks";
 import { type Move, marksOf } from "@/web/lib/motion";
 import type { Playback } from "@/web/lib/playback";
@@ -348,12 +351,30 @@ export function ReplayBar({
 				</button>
 				<button
 					type="button"
+					className="tool"
+					aria-label="Previous picture"
+					title="One picture back (,)"
+					onClick={() => playback.stepFrame(-1)}
+				>
+					<StepBack size={17} />
+				</button>
+				<button
+					type="button"
 					className="replay-play"
 					aria-label={paused ? "Play" : "Pause"}
 					title="Play or pause (Space)"
 					onClick={playback.toggle}
 				>
 					{paused ? <Play size={20} /> : <Pause size={20} />}
+				</button>
+				<button
+					type="button"
+					className="tool"
+					aria-label="Next picture"
+					title="One picture forward (.)"
+					onClick={() => playback.stepFrame(1)}
+				>
+					<StepForward size={17} />
 				</button>
 				<button
 					type="button"
@@ -365,18 +386,32 @@ export function ReplayBar({
 					<RotateCw size={17} />
 				</button>
 			</span>
-			<fieldset className="replay-group" aria-label="Playback speed">
-				{REPLAY_RATES.map((value) => (
-					<button
-						key={value}
-						type="button"
-						className={value === playback.rate ? "chip chip-on" : "chip"}
-						onClick={() => playback.setRate(value)}
-					>
-						{value}x
-					</button>
-				))}
-			</fieldset>
+			<Menu
+				label={`Playback speed: ${rateName(playback.rate)}. Change it (< and >).`}
+				align="start"
+				active={playback.rate !== 1}
+				button={<span className="replay-rate">{rateText(playback.rate)}</span>}
+			>
+				{(close) => (
+					<fieldset className="replay-rates" aria-label="Playback speed">
+						{REPLAY_RATES.map((value) => (
+							<button
+								key={value}
+								type="button"
+								className={value === playback.rate ? "chip chip-on" : "chip"}
+								aria-label={rateName(value)}
+								aria-pressed={value === playback.rate}
+								onClick={() => {
+									close();
+									playback.setRate(value);
+								}}
+							>
+								{rateText(value)}
+							</button>
+						))}
+					</fieldset>
+				)}
+			</Menu>
 			<fieldset className="replay-group" aria-label="Timeline zoom">
 				{ZOOM_HOURS.map((hours) => (
 					<button
@@ -469,12 +504,15 @@ export function ReplayBar({
 	);
 }
 
-/** Space, Left, Right, S and Esc, plus whatever else the view hands in. */
+/**
+ * Space, Left and Right, comma and full stop for one picture back and forward, and the two
+ * angle brackets for slower and faster, plus whatever else the view hands in.
+ */
 export function usePlaybackKeys(
 	playback: Playback,
 	keys: Record<string, (() => void) | undefined>,
 ): void {
-	const { toggle, seek, position } = playback;
+	const { toggle, seek, position, stepFrame, rate, setRate } = playback;
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
 			if (keysTaken(event)) return;
@@ -486,10 +524,14 @@ export function usePlaybackKeys(
 			else if (event.key === " ") toggle();
 			else if (event.key === "ArrowLeft") seek(position - SKIP_MS);
 			else if (event.key === "ArrowRight") seek(position + SKIP_MS);
+			else if (event.key === ",") stepFrame(-1);
+			else if (event.key === ".") stepFrame(1);
+			else if (event.key === "<") setRate(stepRate(rate, -1));
+			else if (event.key === ">") setRate(stepRate(rate, 1));
 			else return;
 			event.preventDefault();
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [toggle, seek, position, keys]);
+	}, [toggle, seek, position, stepFrame, rate, setRate, keys]);
 }

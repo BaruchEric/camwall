@@ -52,7 +52,10 @@ export function Menu({
 			if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
 		};
 		const key = (event: KeyboardEvent) => {
-			if (event.key === "Escape") setOpen(false);
+			if (event.key !== "Escape") return;
+			// The key closes this panel and stops there, or it would also leave the view behind it.
+			event.stopPropagation();
+			setOpen(false);
 		};
 		document.addEventListener("pointerdown", away);
 		document.addEventListener("keydown", key);

@@ -564,6 +564,10 @@ check("the phone layout has no sideways scroll", !overflow);
 		replay.evaluate(() => document.querySelector(".replay-picture video").currentTime);
 	const replayNote = () =>
 		replay.locator(".replay-picture .picture-note").textContent({ timeout: 500 });
+	const speed = async (text) => {
+		await replay.locator('.replay-bar [aria-label^="Playback speed"]').click();
+		await replay.locator(".replay-rates .chip", { hasText: text }).click();
+	};
 	async function waitPlayhead(test, timeout) {
 		const end = Date.now() + timeout;
 		while (Date.now() < end) {
@@ -710,7 +714,7 @@ check("the phone layout has no sideways scroll", !overflow);
 	check("Space pauses", (await playhead()) === held);
 	await replay.keyboard.press(" ");
 
-	await replay.locator(".replay-bar .chip", { hasText: "8x" }).click();
+	await speed("8x");
 	const noted = await waitPlayhead(() => false, 12_000).then(() => replayNote().catch(() => ""));
 	check("the replay stops at the end of the footage", noted.includes("No more footage"), noted);
 	await replay.waitForTimeout(1500);
@@ -723,7 +727,7 @@ check("the phone layout has no sideways scroll", !overflow);
 		"playback crosses a gap in the footage",
 		await waitPlayhead((time) => time >= 3600 && time < 7200, 25_000),
 	);
-	await replay.locator(".replay-bar .chip", { hasText: "1x" }).click();
+	await speed("1x");
 
 	await checkZoom(replay, ".replay-picture", "playback");
 
@@ -843,7 +847,7 @@ check("the phone layout has no sideways scroll", !overflow);
 	check("Clear puts the clip bar away", (await replay.locator(".clip-bar").count()) === 0);
 
 	// The clock on screen trails the picture, by over a second of footage at 8x. A mark must not.
-	await replay.locator(".replay-bar .chip", { hasText: "8x" }).click();
+	await speed("8x");
 	await replay.waitForTimeout(1000);
 	const marks = await replay.evaluate(async () => {
 		const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

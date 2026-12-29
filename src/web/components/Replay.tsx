@@ -51,6 +51,8 @@ export type ReplayControls = {
 	setRate: (rate: ReplayRate) => void;
 	setQuality: (quality: QualityChoice) => void;
 	step: (delta: 1 | -1) => void;
+	/** One picture forward or back. */
+	frame: (direction: 1 | -1) => void;
 	/** Opens or closes a way to find a moment, where the view has them. */
 	find: (way: FindWay) => void;
 	/** The picture of that camera, if playback shows it. */
@@ -172,7 +174,15 @@ export function ReplayView({
 		setLooks([]);
 		togglePicture();
 	}, [togglePicture]);
-	const playback = { ...player, seek, toggle };
+	const stepFrame = useCallback(
+		(direction: 1 | -1) => {
+			stopped.current = false;
+			setLooks([]);
+			player.stepFrame(direction);
+		},
+		[player.stepFrame],
+	);
+	const playback = { ...player, seek, toggle, stepFrame };
 	const showMove = useCallback(
 		(index: number) => {
 			const next = moves[index];
@@ -213,6 +223,7 @@ export function ReplayView({
 			setRate,
 			setQuality: (choice) => setQuality(choice === "sub" ? "sub" : "main"),
 			step: stepCamera,
+			frame: stepFrame,
 			find: (way) => (way === "stills" ? toggleStills() : toggleMovement()),
 			video: (id) => (id === camera ? video.current : null),
 		}),
@@ -228,6 +239,7 @@ export function ReplayView({
 			seek,
 			setRate,
 			stepCamera,
+			stepFrame,
 			toggleStills,
 			toggleMovement,
 		],

@@ -1,6 +1,6 @@
 {
 	"$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
-	"files": { "includes": ["**", "!dist", "!data", "!node_modules"] },
+	"files": { "includes": ["**", "!dist", "!data", "!node_modules", "!.impeccable"] },
 	"formatter": { "indentStyle": "tab", "lineWidth": 100 },
 	"linter": {
 		"enabled": true,

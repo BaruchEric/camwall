@@ -35,6 +35,8 @@ export type Playback = {
 	canRetry: boolean;
 	seek: (ms: number) => void;
 	toggle: () => void;
+	/** Shows the next picture or the one before, and holds it. */
+	stepFrame: (direction: 1 | -1) => void;
 	setRate: (rate: ReplayRate) => void;
 	changeDay: (day: string | null) => void;
 	retry: () => void;
@@ -202,6 +204,8 @@ export function usePlayback({
 		else current.setPaused(!current.paused);
 	}, [state, position]);
 
+	const stepFrame = useCallback((direction: 1 | -1) => player.current?.stepFrame(direction), []);
+
 	const setRate = useCallback((value: ReplayRate) => {
 		setRateState(value);
 		player.current?.setRate(value);
@@ -235,6 +239,7 @@ export function usePlayback({
 		canRetry: state === "failed" && problem === null,
 		seek,
 		toggle,
+		stepFrame,
 		setRate,
 		changeDay,
 		retry,

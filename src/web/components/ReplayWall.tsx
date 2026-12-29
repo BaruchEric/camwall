@@ -228,6 +228,7 @@ export function ReplayWall({
 	const video = useCallback((key: number) => elements.current.get(key) ?? null, []);
 	const playback = usePlayback({ scope, tracks, restart: "", quality, at, video });
 	const { day, position, now, paused, rate, seek, toggle, setRate, covered, state } = playback;
+	const { stepFrame } = playback;
 
 	const selectedSlot = wall.selected === null ? null : (wall.slots[wall.selected] ?? null);
 	const selectedCamera = selectedSlot ? (cameras.get(selectedSlot) ?? null) : null;
@@ -257,10 +258,11 @@ export function ReplayWall({
 			setRate,
 			setQuality: setChoice,
 			step: () => undefined,
+			frame: stepFrame,
 			find: () => undefined,
 			video: videoOf,
 		}),
-		[day, position, now, paused, rate, choice, toggle, seek, setRate, videoOf],
+		[day, position, now, paused, rate, choice, toggle, seek, setRate, stepFrame, videoOf],
 	);
 
 	const openSelected = useCallback(() => {

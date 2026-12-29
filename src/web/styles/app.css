@@ -1936,6 +1936,46 @@ label {
 	bottom: calc(100% + 6px);
 }
 
+/* The speed in use, as a chip that opens the rest. */
+.replay-bar .tool:has(.replay-rate) {
+	width: auto;
+}
+
+.replay-rate {
+	display: grid;
+	place-items: center;
+	min-width: 36px;
+	height: 28px;
+	padding: 0 7px;
+	border: 1px solid var(--line);
+	border-radius: 4px;
+	font: 500 13px / 1 var(--umd);
+}
+
+.tool-on .replay-rate {
+	border-color: var(--amber);
+}
+
+/* Fastest on top. One column is narrow enough to open over the chip wherever a phone puts it. */
+.replay-rates {
+	display: flex;
+	flex-direction: column-reverse;
+	gap: 4px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.replay-rates .chip {
+	min-width: 44px;
+	flex: none;
+}
+
+.replay-bar .menu-panel:has(.replay-rates) {
+	left: 50%;
+	transform: translateX(-50%);
+}
+
 /* Stills: thumbnails across a stretch of the day, in place of the picture. */
 
 .replay-picture[hidden] {

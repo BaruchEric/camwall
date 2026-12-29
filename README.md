@@ -15,7 +15,7 @@ Most recorders ship a Windows client or a plugin that stopped working years ago.
 - **Two streams per camera.** Tiles use the recorder's small stream. The largest tiles and full view switch to the big one, four at most, and you can force either per tile.
 - **Find cameras over ONVIF.** Enter a recorder's address and tick the channels you want. Pasting an RTSP address works too.
 - **Bandwidth care.** Only tiles on screen pull video, a hidden tab pulls nothing, and streams open four at a time so a slow recorder isn't hit with every channel at once.
-- **Playback.** Plays a recorder's own archive at full quality, with a calendar, a timeline of what was recorded, speeds to 8x, and a keystroke to follow the same moment onto the next camera. See [Playback](#playback) for the recorders it knows.
+- **Playback.** Plays a recorder's own archive at full quality, with a calendar, a timeline of what was recorded, speeds from a quarter to 8x, steps of one picture, and a keystroke to follow the same moment onto the next camera. See [Playback](#playback) for the recorders it knows.
 - **Stills.** See one camera's whole day as 24 pictures, pick the one before something changed, and get 24 more from that hour. Three picks take you from a day to within seconds of the moment.
 - **Movement.** Drag a box around a door or a machine, and get every time something moved there, as a list and as marks on the timeline.
 - **Clips.** Mark a start and an end in playback and save that stretch as an MP4, up to five minutes.
@@ -69,6 +69,8 @@ Once a camera is linked, a Live and Playback switch appears in the top bar. Play
 
 Double click a tile, or select it and press `Enter`, to watch that camera alone at the same moment. `[` and `]` then step through the wall's cameras, and `Esc` goes back to the wall. Picking a camera in the list opens it the same way, and picking a view keeps playback on and shows that view. From live, `P` plays back the wall, or the camera in full view, and a tile's clock button plays back that one camera. Cameras with no recorder are dimmed in the list, and a right click on the footage holds the controls.
 
+To land on one exact picture, press `.` for the next and `,` for the one before, or use the two buttons beside Play. Playback stops and holds that picture, so a snapshot or a clip mark gets what you see. On a wall every tile goes to the same instant. A step back past the video the browser still holds asks the recorder for the three seconds before, which takes a moment, and then carries on a picture at a time. The speed chip in the bar lists ¼x to 8x, and `<` and `>` move through them. Slow motion shows each picture the recorder kept for longer. It adds none in between.
+
 To find a moment without watching for it, press `T` in one camera's playback, or on a wall with its tile selected. The picture gives way to 24 stills across the stretch the timeline shows, a whole day to begin with. Pick a still to see 24 more between it and the next one. Once they are less than a minute apart, picking one plays from there, and the small play button under any still does that at once. `Esc` steps back out. Changing the camera or the day keeps the stretch, so you can check the same hour elsewhere.
 
 To find when something moved, press `M`, or on a wall press it with a tile selected. Camwall reads the stretch the timeline shows, starting at the playhead, and lists each moment as it turns up. Drag a box on the picture to count only what moves inside it. You can redraw the box as often as you like, because the footage is read once. `N` and `Shift+N` step through the moments, and each plays from a few seconds before. The 1 h timeline looks at the picture about once a second. The longer ones look about every five seconds, so something quick can slip between two looks. If the list is one long moment, something in the picture never rests, like a tree or a dryer, and a box that leaves it out fixes that.
@@ -83,6 +85,8 @@ Copy link to this moment gives an address that opens there: `?view=group:yard&re
 | --------------------- | ------------------------------------------------------------ |
 | `Space`               | Play or pause                                                |
 | `Left`, `Right`       | Back or forward 10 seconds                                   |
+| `,`, `.`              | One picture back or forward, held                            |
+| `<`, `>`              | Slower or faster, from ¼x to 8x                              |
 | `Enter`, double click | Open the selected tile alone, same moment                    |
 | `[`, `]`              | Previous or next page, or for one camera the next camera     |
 | `S`                   | Save a snapshot of the selected tile                         |
@@ -105,6 +109,7 @@ What to expect:
 - Stills open their own connection too, and use the small stream. The browser turns them into pictures. On a recorder reached over a VPN, a set of 24 took about 8 seconds, with the first after 2.
 - A search for movement also opens its own connection and uses the small stream, two searches at a time at most. It asks for the recorder's fast playback, which sends key frames only, and compares them with ffmpeg. On the tested recorder's own network an hour takes about 40 seconds and a day about five or six minutes. A camera that changes between day and night mode, or a light switched on, counts as movement.
 - A clip opens its own connection to the recorder and is built in the server's memory, two at a time at most. Closing the page stops it.
+- A step forward crosses a gap in the recording to the first picture after it. A step back returns across it only while the browser still holds the video from before, at least the last 30 seconds played. Otherwise it stops at the first picture of that recording, and the timeline or `Left` gets you further back.
 - Gaps in a motion-recorded channel are skipped, not played. Footage from the last few seconds isn't readable yet, so a replay that catches up with the present stops there until you press play again.
 - Speed depends on the link. 8x on the big stream needs about 22 Mbit/s from the recorder to the viewer. Switch to SD if the picture keeps waiting.
 
@@ -158,7 +163,7 @@ bun run typecheck && bun run lint && bun run test && bun run build
 
 `bun run e2e` drives the demo stack in Chrome and needs Node and a local Chrome. Its last part sets a throwaway password on the demo and takes it off again. `CAMWALL_BROWSER=webkit node e2e/stills.mjs` checks stills in Safari's engine, once `bunx playwright-core install webkit` has fetched it.
 
-The server needs `ffmpeg` on its path to find movement, and so do the tests. The Docker image has it. Everything else works without it. `e2e/motion.mjs` takes `CAMWALL_BROWSER=webkit` too.
+The server needs `ffmpeg` on its path to find movement, and so do the tests. The Docker image has it. Everything else works without it. `e2e/motion.mjs` and `e2e/step.mjs` take `CAMWALL_BROWSER=webkit` too.
 
 If Docker already uses port 8090, put `PORT=8091` in `.env.local` before running
 `bun run start` or `bun run dev`. Bun loads this local file automatically; the

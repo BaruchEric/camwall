@@ -64,6 +64,8 @@ const SHORTCUTS: { title: string; keys: [string, string][] }[] = [
 		keys: [
 			["Space", "Play or pause"],
 			["Left and Right", "Back or forward 10 seconds"],
+			[", and .", "One picture back or forward"],
+			["< and >", "Slower or faster, from a quarter of the speed to 8 times"],
 			["Enter or double click", "Open the selected tile in full view, same moment"],
 			["[ and ]", "Previous and next page, or in full view the camera, same moment"],
 			["S", "Save a snapshot of the selected tile"],
@@ -607,6 +609,7 @@ export function Workspace({
 				rate: (rate) => controls()?.setRate(rate),
 				quality: (quality) => controls()?.setQuality(quality),
 				step: (delta) => controls()?.step(delta),
+				frame: (direction) => controls()?.frame(direction),
 				snapshot: (camera) => {
 					const element = video(camera);
 					const name = cameras.get(camera)?.name ?? camera;

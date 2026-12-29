@@ -30,6 +30,7 @@ import {
 	ReplaySession,
 } from "@/server/replay";
 import { type Camera, channelOf, linkCameras, type Recorder, RecorderId } from "@/shared/schema";
+import { fragmentStart } from "@/web/lib/frames";
 
 const clips = join(import.meta.dir, "../demo");
 
@@ -279,6 +280,24 @@ describe("against a fake recorder", () => {
 		session.handle({ type: "at", ms: 600_000 });
 		await until(() => newest() >= 3_600_000);
 		session.stop();
+	});
+
+	test("the last picture before a gap is sent before the jump", async () => {
+		const { sent, out } = collect();
+		const session = new ReplaySession(request(2, 598_000), out);
+		await session.start();
+		const starts = () =>
+			sent.flatMap((data) => {
+				const start = fragmentStart(data);
+				return start === null ? [] : [start];
+			});
+		session.handle({ type: "at", ms: 600_000 });
+		await until(() => starts().some((start) => start >= 3_600_000));
+		session.stop();
+		// The recorder made 15 pictures a second up to 0:10:00, so the last starts 67 ms before.
+		const before = starts().filter((start) => start < 3_600_000);
+		expect(before.at(-1)).toBe(599_933);
+		expect(before).toHaveLength(30);
 	});
 
 	test("several channels play on one clock, each on its own track", async () => {

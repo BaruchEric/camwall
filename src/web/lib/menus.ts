@@ -47,6 +47,8 @@ import {
 	SkipBack,
 	SkipForward,
 	Square,
+	StepBack,
+	StepForward,
 	Trash2,
 	Undo2,
 	X,
@@ -66,6 +68,7 @@ import {
 	ViewId,
 } from "@/shared/schema";
 import type { Fit } from "@/web/components/Wall";
+import { rateText } from "@/web/lib/frames";
 import type { PlayerState } from "@/web/lib/player";
 import { STATE_TEXT } from "@/web/lib/status";
 import { clockText, dayText, SKIP_MS } from "@/web/lib/timeline";
@@ -236,6 +239,8 @@ export type ReplayCommands = {
 	rate: (rate: ReplayRate) => void;
 	quality: (quality: QualityChoice) => void;
 	step: (delta: 1 | -1) => void;
+	/** One picture forward or back. */
+	frame: (direction: 1 | -1) => void;
 	snapshot: (camera: CameraId) => void;
 	copySnapshot: (camera: CameraId) => void;
 	copyLink: () => void;
@@ -1170,10 +1175,24 @@ function replayMenu(ctx: MenuContext, replay: ReplayMenu, tile: CameraId | null)
 			run: () => commands.skip(SKIP_MS),
 		},
 		{
+			kind: "action",
+			label: "One picture back",
+			icon: StepBack,
+			keys: ",",
+			run: () => commands.frame(-1),
+		},
+		{
+			kind: "action",
+			label: "One picture forward",
+			icon: StepForward,
+			keys: ".",
+			run: () => commands.frame(1),
+		},
+		{
 			kind: "segment",
 			label: "Speed",
 			value: String(status.rate),
-			options: REPLAY_RATES.map((rate) => ({ id: String(rate), label: `${rate}x` })),
+			options: REPLAY_RATES.map((rate) => ({ id: String(rate), label: rateText(rate) })),
 			pick: (id) => {
 				const rate = REPLAY_RATES.find((r) => String(r) === id);
 				if (rate) commands.rate(rate);
