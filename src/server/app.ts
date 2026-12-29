@@ -151,8 +151,8 @@ export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps)
 	const root = normalize(staticDir);
 	let clips = 0;
 
-	async function clip(request: Request, server: Server<SocketData>, url: URL): Promise<Response> {
-		const asked = ClipRequest.safeParse(Object.fromEntries(url.searchParams));
+	async function clip(request: Request, server: Server<SocketData>): Promise<Response> {
+		const asked = ClipRequest.safeParse(await readJson(request));
 		if (!asked.success) return problem(firstIssue(asked.error), 400);
 		const { camera, ...stretch } = asked.data;
 		const source = replaySource(store.config, camera);
@@ -208,7 +208,8 @@ export function createApp({ store, go2rtc, staticDir, allowedOrigins }: AppDeps)
 		const { pathname } = url;
 		const route = `${request.method} ${pathname}`;
 
-		if (route === "GET /api/replay/clip") return clip(request, server, url);
+		// A POST, because a long clip takes most of a minute to read and proxies cut off a slow GET.
+		if (route === "POST /api/replay/clip") return clip(request, server);
 
 		if (route === "GET /api/state") return json(toPublic(store.config));
 

@@ -76,8 +76,7 @@ export const api = {
 		clip: ClipRequest,
 		signal: AbortSignal,
 	): Promise<{ file: Blob; ms: number }> => {
-		const query = new URLSearchParams({ ...clip, from: String(clip.from), to: String(clip.to) });
-		const response = await fetch(`/api/replay/clip?${query}`, { signal });
+		const response = await fetch("/api/replay/clip", { ...send("POST", clip), signal });
 		if (!response.ok) throw problemIn(await response.json().catch(() => null), response.status);
 		return {
 			file: await response.blob(),

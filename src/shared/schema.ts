@@ -179,8 +179,8 @@ export const ClipRequest = z
 	.object({
 		camera: CameraId,
 		day: Day,
-		from: z.coerce.number().pipe(DayMs),
-		to: z.coerce.number().pipe(DayMs),
+		from: DayMs,
+		to: DayMs,
 		quality: Quality,
 	})
 	.refine(({ from, to }) => to > from, "A clip has to end after it starts")

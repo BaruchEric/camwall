@@ -369,7 +369,13 @@ describe("recorders", () => {
 		expect([...tagged].toSorted()).toEqual([0, 1]);
 	});
 
-	const clipOf = (query: string) => fetch(`${base}/api/replay/clip?${query}`);
+	const clipOf = (query: string) => {
+		const { from, to, ...rest } = Object.fromEntries(new URLSearchParams(query));
+		return fetch(`${base}/api/replay/clip`, {
+			method: "POST",
+			body: JSON.stringify({ ...rest, from: Number(from), to: Number(to) }),
+		});
+	};
 	const today = async () =>
 		(await (await fetch(`${base}/api/replay/days?cameras=yard`)).json()).days.at(-1);
 
