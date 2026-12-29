@@ -9,6 +9,15 @@ import { cellsPerPage, FULL_TILE, type WallState } from "@/web/lib/wall";
 const GAP = 3;
 const STRIP = 26;
 const RATIO = 16 / 9;
+const MIN_PICTURE_HEIGHT = 48;
+
+/** When scrolling, size the first screen to a whole number of rows, labels included. */
+function scrollingHeight(height: number, rows: number, rowHeight: number) {
+	const natural = rows * (rowHeight + GAP) - GAP;
+	if (natural <= height) return natural;
+	const visible = Math.max(1, Math.round((height + GAP) / (rowHeight + GAP)));
+	return ((height + GAP) * rows) / visible - GAP;
+}
 
 export type Fit = "fit" | "fill";
 
@@ -56,7 +65,7 @@ export function useWallLayout({
 	compact: boolean;
 }): { view: WallLayout | null; placed: Placed[] } {
 	const view = useMemo((): WallLayout | null => {
-		if (width === 0) return null;
+		if (width === 0 || height === 0) return null;
 		const fitInput = { width, height, ratio: RATIO, gap: GAP, chrome: STRIP };
 		if (compact) {
 			const cols = Math.min(2, Math.max(wall.slots.length, 1));
@@ -72,12 +81,15 @@ export function useWallLayout({
 				spec: { cols, rows, cells },
 				offset: 0,
 				boxWidth: width,
-				boxHeight: rows * (tile / RATIO + STRIP) + GAP * (rows - 1),
+				boxHeight: scrollingHeight(height, rows, tile / RATIO + STRIP),
 			};
 		}
 		if (wall.layout !== "auto") {
 			const offset = wall.page * cellsPerPage(wall);
-			return { spec: LAYOUTS[wall.layout], offset, boxWidth: width, boxHeight: height };
+			const spec = LAYOUTS[wall.layout];
+			// In short windows the label strips alone can consume the entire grid.
+			const boxHeight = scrollingHeight(height, spec.rows, MIN_PICTURE_HEIGHT + STRIP);
+			return { spec, offset, boxWidth: width, boxHeight: Math.max(height, boxHeight) };
 		}
 		const spec = autoGrid({ ...fitInput, count: wall.slots.length });
 		if (fit === "fill") return { spec, offset: 0, boxWidth: width, boxHeight: height };

@@ -112,7 +112,7 @@ ul {
 .app {
 	display: grid;
 	grid-template-columns: var(--rail) minmax(0, 1fr);
-	grid-template-rows: var(--bar) minmax(0, 1fr);
+	grid-template-rows: minmax(var(--bar), auto) minmax(0, 1fr);
 	grid-template-areas: "rail bar" "rail wall";
 	height: 100dvh;
 }
@@ -128,6 +128,7 @@ ul {
 /* Top bar */
 
 .topbar {
+	container-type: inline-size;
 	grid-area: bar;
 	display: flex;
 	align-items: center;
@@ -136,6 +137,15 @@ ul {
 	background: var(--base);
 	border-bottom: 1px solid var(--line);
 	min-width: 0;
+}
+
+.topbar:has(.edits) {
+	flex-wrap: wrap;
+	padding-block: 6px;
+}
+
+.topbar:has(.edits) .title {
+	flex: 1;
 }
 
 .title {
@@ -570,20 +580,28 @@ ul {
 
 /* The wall stays dark in both themes, because the pictures do. */
 
+/* A previous grid width or the video's natural size must not set the minimum
+   size of the wall when the viewport shrinks or rotates. */
+.wall,
+.wall-full,
+.replay-grid,
+.replay-picture {
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
 .wall {
 	grid-area: wall;
 	position: relative;
 	display: grid;
-	place-items: center;
+	place-items: safe center center;
 	min-height: 0;
 	min-width: 0;
-	overflow: hidden;
+	overflow: hidden auto;
 	background: var(--wall);
 }
 
 .wall-scroll {
 	display: block;
-	overflow-y: auto;
 }
 
 .wall-box {
@@ -730,7 +748,6 @@ ul {
 
 .strip-tools {
 	display: none;
-	flex: none;
 	gap: 1px;
 }
 
@@ -1012,6 +1029,37 @@ label {
 	color: var(--dim);
 }
 
+/* Leave the layout and fit buttons reachable beside the pager and edit actions. */
+@container (max-width: 860px) {
+	.topbar:has(.edits) :is(.clock, .health, .mode-text) {
+		display: none;
+	}
+}
+
+@container (max-width: 640px) {
+	.clock,
+	.health,
+	.mode-text {
+		display: none;
+	}
+
+	.mode,
+	.edits .button {
+		padding: 0 6px;
+	}
+
+	.edits,
+	.pager {
+		padding-left: 0;
+	}
+
+	.edits {
+		order: 1;
+		flex-basis: 100%;
+		justify-content: center;
+	}
+}
+
 /* Phone: the rail becomes a drawer and the wall scrolls two columns. */
 
 .scrim {
@@ -1044,18 +1092,14 @@ label {
 		transform: none;
 	}
 
-	.clock,
-	.health,
 	.pager {
 		display: none;
 	}
 
-	.mode {
-		padding: 0 7px;
-	}
-
-	.mode-text {
-		display: none;
+	.topbar .menu-panel:has(.layout-grid) {
+		position: fixed;
+		top: var(--bar);
+		right: 0;
 	}
 
 	.add-columns {
@@ -1714,13 +1758,12 @@ label {
 	flex: 1;
 	min-height: 0;
 	display: grid;
-	place-items: center;
-	overflow: hidden;
+	place-items: safe center center;
+	overflow: hidden auto;
 }
 
 .replay-grid-scroll {
 	display: block;
-	overflow-y: auto;
 }
 
 .replay-wall-note {
@@ -1766,23 +1809,14 @@ label {
 	white-space: nowrap;
 }
 
-.replay-tick:last-of-type {
+.replay-tick:has(+ .replay-head) {
 	transform: translateX(-100%);
 }
 
 @media (max-width: 720px) {
-	.replay {
-		height: auto;
-		min-height: 100%;
-	}
-
-	/* The playback wall scrolls its tiles and keeps the timeline in reach. */
-	.replay.replay-wall {
-		height: 100%;
-	}
-
 	.replay-picture {
-		flex: none;
+		/* Shrink below 16:9 to leave room for the controls in landscape. */
+		flex: 0 1 auto;
 		aspect-ratio: 16 / 9;
 	}
 

@@ -33,6 +33,42 @@ async function waitLive(page, count, timeout = 45_000) {
 	return live;
 }
 
+// The document can fit while an inner grid clips a video or its label after rotation.
+async function checkRotation(page, view) {
+	const original = page.viewportSize();
+	for (const [width, height] of [
+		[390, 844],
+		[667, 375],
+		[844, 390],
+	]) {
+		await page.setViewportSize({ width, height });
+		await page.waitForTimeout(400);
+		const fits = await page.evaluate(() => {
+			const wall = document.querySelector(".wall");
+			const grid = document.querySelector(".replay-grid") ?? wall;
+			const frame = grid.getBoundingClientRect();
+			const first = document.querySelector(".tile, .replay-picture").getBoundingClientRect();
+			const videos = [...wall.querySelectorAll("video")];
+			return (
+				wall.scrollWidth <= wall.clientWidth + 1 &&
+				grid.scrollWidth <= grid.clientWidth + 1 &&
+				first.top >= frame.top - 1 &&
+				first.bottom <= frame.bottom + 1 &&
+				videos.length > 0 &&
+				videos.every(
+					(video) =>
+						video.clientHeight > 0 &&
+						video.clientHeight <= video.parentElement.clientHeight + 1 &&
+						getComputedStyle(video).objectFit === "contain",
+				) &&
+				(!wall.querySelector(".replay") || wall.scrollHeight <= wall.clientHeight + 1)
+			);
+		});
+		check(`${view} fits at ${width} × ${height}`, fits);
+	}
+	await page.setViewportSize(original);
+}
+
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const context = await browser.newContext({
 	viewport: { width: 1600, height: 900 },
@@ -111,6 +147,7 @@ const full = await page.evaluate(() => {
 });
 check("full view shows one big stream", full.tiles === 1 && full.w >= 1000, JSON.stringify(full));
 await page.screenshot({ path: join(out, "full.png") });
+await checkRotation(page, "full live camera");
 await page.keyboard.press("Escape");
 await page.waitForTimeout(300);
 
@@ -660,13 +697,7 @@ check("the phone layout has no sideways scroll", !overflow);
 	);
 	await replay.screenshot({ path: join(out, "replay.png") });
 
-	await replay.setViewportSize({ width: 390, height: 780 });
-	await replay.waitForTimeout(400);
-	const replayOverflow = await replay.evaluate(
-		() => document.documentElement.scrollWidth > window.innerWidth,
-	);
-	check("the replay fits a phone", !replayOverflow);
-	await replay.setViewportSize({ width: 1600, height: 900 });
+	await checkRotation(replay, "single-camera playback");
 	await replay.keyboard.press("p");
 	await replay.waitForTimeout(300);
 	check("P goes back to live", (await replay.locator(".replay").count()) === 0);
@@ -674,6 +705,8 @@ check("the phone layout has no sideways scroll", !overflow);
 	// The top bar switch, the camera list and links all lead into playback.
 	await replay.locator('.mode[data-mode="replay"]').click();
 	await replay.waitForSelector(".replay-wall");
+	await replay.waitForSelector(".replay-tile");
+	await checkRotation(replay, "playback wall");
 	check(
 		"the Playback switch opens the wall's playback",
 		new URL(replay.url()).searchParams.has("replay"),
