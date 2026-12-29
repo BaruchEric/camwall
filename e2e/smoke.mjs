@@ -842,6 +842,29 @@ check("the phone layout has no sideways scroll", !overflow);
 	await replay.locator(".clip-bar .button-quiet").click();
 	check("Clear puts the clip bar away", (await replay.locator(".clip-bar").count()) === 0);
 
+	// The clock on screen trails the picture, by over a second of footage at 8x. A mark must not.
+	await replay.locator(".replay-bar .chip", { hasText: "8x" }).click();
+	await replay.waitForTimeout(1000);
+	const marks = await replay.evaluate(async () => {
+		const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+		const two = (n) => String(Math.floor(n)).padStart(2, "0");
+		const found = [];
+		for (let i = 0; i < 8; i++) {
+			const at = document.querySelector(".replay-picture video").currentTime;
+			document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "i", bubbles: true }));
+			await wait(130);
+			const shown = document.querySelector(".clip-text").textContent.match(/\d\d:\d\d:\d\d/)?.[0];
+			found.push([`${two(at / 3600)}:${two((at / 60) % 60)}:${two(at % 60)}`, shown]);
+		}
+		return found;
+	});
+	check(
+		"a mark at 8x is the moment on the picture",
+		marks.every(([picture, mark]) => picture === mark),
+		marks.map((pair) => pair.join(" marked ")).join(", "),
+	);
+	await replay.locator(".clip-bar .button-quiet").click();
+
 	await replay.goto(`${base}/?view=group:yard&replay=&at=${stampDay}T10:05:00`);
 	await replay.waitForSelector(".replay-wall");
 	await replay.waitForTimeout(1500);

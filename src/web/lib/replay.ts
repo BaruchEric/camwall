@@ -432,6 +432,16 @@ export class ReplayPlayer {
 		return next;
 	}
 
+	/**
+	 * The moment on the picture right now. The watch reports it five times a second, which at 8x
+	 * is a second and a half of footage. Null while nothing has landed after a start or a seek.
+	 */
+	now(): number | null {
+		if (this.#landing || this.#master === null) return null;
+		const lead = this.#tracks.get(this.#master);
+		return lead?.landed ? Math.min(DAY_MS, Math.round(lead.video.currentTime * 1000)) : null;
+	}
+
 	/** Puts every track with footage at `time` in step with it, and parks the rest. */
 	#align(time: number): void {
 		for (const track of this.#tracks.values()) {

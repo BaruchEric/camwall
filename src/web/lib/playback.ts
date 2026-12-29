@@ -19,6 +19,8 @@ export type Playback = {
 	spans: readonly Span[];
 	/** Milliseconds after midnight on the recorder's clock. */
 	position: number;
+	/** The same, read off the picture this instant. For a mark or a file name, not for drawing. */
+	now: () => number;
 	state: ReplayState;
 	paused: boolean;
 	rate: ReplayRate;
@@ -188,6 +190,8 @@ export function usePlayback({
 		setAttempt((value) => value + 1);
 	}, [tracksKey, entries]);
 
+	const now = useCallback(() => player.current?.now() ?? positionNow.current, []);
+
 	const seek = useCallback((ms: number) => player.current?.seek(clampDay(ms)), []);
 
 	const toggle = useCallback(() => {
@@ -221,6 +225,7 @@ export function usePlayback({
 		day,
 		spans: spans ?? [],
 		position,
+		now,
 		state,
 		paused: state === "paused" || state === "ended",
 		rate,

@@ -223,7 +223,7 @@ export function ReplayWall({
 
 	const video = useCallback((key: number) => elements.current.get(key) ?? null, []);
 	const playback = usePlayback({ scope, tracks, restart: "", quality, at, video });
-	const { day, position, paused, rate, seek, toggle, setRate, covered, state } = playback;
+	const { day, position, now, paused, rate, seek, toggle, setRate, covered, state } = playback;
 
 	const selectedSlot = wall.selected === null ? null : (wall.slots[wall.selected] ?? null);
 	const selectedCamera = selectedSlot ? (cameras.get(selectedSlot) ?? null) : null;
@@ -235,19 +235,19 @@ export function ReplayWall({
 		[playing],
 	);
 	const snapshotOf = (video: HTMLVideoElement | null | undefined, name: string) => {
-		if (video) saveSnapshot({ video, name, at: day === null ? null : { day, ms: position } });
+		if (video) saveSnapshot({ video, name, at: day === null ? null : { day, ms: now() } });
 	};
 	const snapshot = () => {
 		if (selectedCamera) snapshotOf(videoOf(selectedCamera.id), selectedCamera.name);
 	};
-	const mark = (end: "from" | "to") => clip.mark(end, day === null ? null : { day, ms: position });
+	const mark = (end: "from" | "to") => clip.mark(end, day === null ? null : { day, ms: now() });
 	/** A clip is one camera's, so on a wall it is the selected tile's. */
 	const clipCamera = selectedCamera?.hasReplay ? selectedCamera : null;
 
 	useImperativeHandle(
 		controls,
 		() => ({
-			status: () => ({ day, position, playing: !paused, rate, quality: choice }),
+			status: () => ({ day, position: now(), playing: !paused, rate, quality: choice }),
 			toggle,
 			skip: (ms) => seek(position + ms),
 			setRate,
@@ -255,7 +255,7 @@ export function ReplayWall({
 			step: () => undefined,
 			video: videoOf,
 		}),
-		[day, position, paused, rate, choice, toggle, seek, setRate, videoOf],
+		[day, position, now, paused, rate, choice, toggle, seek, setRate, videoOf],
 	);
 
 	const openSelected = useCallback(() => {

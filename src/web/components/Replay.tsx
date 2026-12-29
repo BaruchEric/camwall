@@ -62,7 +62,7 @@ export function ReplayView({
 	const element = useCallback(() => video.current, []);
 	// Stepping to another camera starts a new connection, so the old picture never lingers.
 	const playback = usePlayback({ scope, tracks, restart: camera, quality, at, video: element });
-	const { day, position, paused, rate, seek, toggle, setRate } = playback;
+	const { day, position, now, paused, rate, seek, toggle, setRate } = playback;
 
 	const here = cameras.findIndex((c) => c.id === camera);
 	const name = cameras[here]?.name ?? "Camera";
@@ -76,15 +76,15 @@ export function ReplayView({
 	);
 
 	const snapshot = useCallback(() => {
-		const at = day === null ? null : { day, ms: position };
+		const at = day === null ? null : { day, ms: now() };
 		if (video.current) saveSnapshot({ video: video.current, name, at });
-	}, [name, day, position]);
-	const mark = (end: "from" | "to") => clip.mark(end, day === null ? null : { day, ms: position });
+	}, [name, day, now]);
+	const mark = (end: "from" | "to") => clip.mark(end, day === null ? null : { day, ms: now() });
 
 	useImperativeHandle(
 		controls,
 		() => ({
-			status: () => ({ day, position, playing: !paused, rate, quality }),
+			status: () => ({ day, position: now(), playing: !paused, rate, quality }),
 			toggle,
 			skip: (ms) => seek(position + ms),
 			setRate,
@@ -92,7 +92,7 @@ export function ReplayView({
 			step: stepCamera,
 			video: (id) => (id === camera ? video.current : null),
 		}),
-		[camera, day, position, paused, rate, quality, toggle, seek, setRate, stepCamera],
+		[camera, day, position, now, paused, rate, quality, toggle, seek, setRate, stepCamera],
 	);
 
 	usePlaybackKeys(playback, {
