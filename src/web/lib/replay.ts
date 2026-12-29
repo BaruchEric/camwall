@@ -45,6 +45,10 @@ const STALLED_MARGIN = 1.2;
 const KEEP = 30;
 /** Seconds a track may wander from the playhead before it is put back in step. */
 const DRIFT = 0.3;
+/** Held on one picture, every track shows the same one. This is far less than a picture lasts. */
+const HELD_DRIFT = 0.005;
+/** How often a held track is sent again to a picture it did not go to. */
+const HELD_TRIES = 3;
 /**
  * A step that needs video the browser doesn't hold asks for it from this far before, so the
  * picture wanted comes with every picture around it. The server sends six seconds from there.
@@ -71,6 +75,8 @@ type Track = ReplayEntry & {
 	landed: boolean;
 	/** Where each picture it holds starts, in milliseconds after midnight, in order. */
 	frames: number[];
+	/** The held picture it was last sent to again, and how often. */
+	resent: { time: number; tries: number } | null;
 };
 
 function bufferedRanges(buffer: SourceBuffer | null): Range[] {
@@ -404,6 +410,7 @@ export class ReplayPlayer {
 			clearing: false,
 			landed: false,
 			frames: [],
+			resent: null,
 		};
 		this.#tracks.set(track.id, track);
 		return track;
@@ -681,12 +688,28 @@ export class ReplayPlayer {
 				if (!video.paused) video.pause();
 				continue;
 			}
-			if (Math.abs(video.currentTime - time) > DRIFT) video.currentTime = time;
+			if (this.#paused) this.#hold(track, time);
+			else if (Math.abs(video.currentTime - time) > DRIFT) video.currentTime = time;
 			if (video.playbackRate !== this.#rate) video.playbackRate = this.#rate;
 			const running = !this.#paused && this.#state !== "ended";
 			if (running && video.paused) video.play().catch(() => undefined);
 		}
 		this.#report();
+	}
+
+	/**
+	 * Puts a track that came to rest on another picture than the held one back on it. Safari
+	 * drops a move that comes while the track is still on its way to the picture before, so a
+	 * second step pressed soon after the first left some tiles of a wall one picture behind.
+	 */
+	#hold(track: Track, time: number): void {
+		const { video } = track;
+		if (video.seeking || Math.abs(video.currentTime - time) <= HELD_DRIFT) return;
+		// One that will not go there is left alone after a few tries, not sent again for good.
+		if (track.resent?.time !== time) track.resent = { time, tries: 0 };
+		if (track.resent.tries >= HELD_TRIES) return;
+		track.resent.tries++;
+		video.currentTime = time;
 	}
 
 	#report(): void {

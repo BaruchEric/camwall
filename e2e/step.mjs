@@ -420,6 +420,21 @@ check(
 	stepped.every((tile) => Math.abs(tile.time - stepped[0].time) < 0.0015) && one(moved[0]),
 	ms(moved[0] ?? 0),
 );
+// Held, the tiles are put on the same picture, and then they are left alone.
+const nudged = await page.evaluate(
+	() =>
+		new Promise((done) => {
+			let count = 0;
+			const videos = [...document.querySelectorAll(".replay-tile video")];
+			const seen = () => count++;
+			for (const video of videos) video.addEventListener("seeking", seen);
+			setTimeout(() => {
+				for (const video of videos) video.removeEventListener("seeking", seen);
+				done(count);
+			}, 1500);
+		}),
+);
+check("a held wall leaves its tiles where they are", nudged === 0, `${nudged} moves`);
 await wallPress(",");
 const returned = await tiles();
 check(
