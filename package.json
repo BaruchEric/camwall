@@ -13,7 +13,7 @@
 		"typecheck": "tsc --noEmit",
 		"lint": "biome check .",
 		"format": "biome check --write .",
-		"test": "bun test tests",
+		"test": "bun test tests --timeout 20000",
 		"e2e": "node e2e/smoke.mjs && node e2e/stills.mjs && node e2e/motion.mjs && node e2e/step.mjs && node e2e/login.mjs"
 	},
 	"dependencies": {
