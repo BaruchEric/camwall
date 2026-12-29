@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { QualityChoice } from "@/shared/quality";
 import type { CameraId, DayRange, PublicCamera, Quality, ReplayRate } from "@/shared/schema";
+import { MovementBar, MovementLayer } from "@/web/components/Movement";
 import {
 	ClipBar,
 	PlaybackNote,
@@ -21,7 +22,15 @@ import { StillsSheet } from "@/web/components/StillsSheet";
 import { ZoomBadge } from "@/web/components/ZoomBadge";
 import type { ClipTool } from "@/web/lib/clip";
 import { useMedia } from "@/web/lib/hooks";
-import type { ReplayStatus } from "@/web/lib/menus";
+import type { FindWay, ReplayStatus } from "@/web/lib/menus";
+import {
+	moveAt,
+	moveStart,
+	type Search,
+	useMovement,
+	useMoves,
+	WHOLE_PICTURE,
+} from "@/web/lib/motion";
 import { usePlayback } from "@/web/lib/playback";
 import { saveSnapshot } from "@/web/lib/snapshot";
 import {
@@ -42,8 +51,8 @@ export type ReplayControls = {
 	setRate: (rate: ReplayRate) => void;
 	setQuality: (quality: QualityChoice) => void;
 	step: (delta: 1 | -1) => void;
-	/** Opens or closes the stills, where the view has them. */
-	stills: () => void;
+	/** Opens or closes a way to find a moment, where the view has them. */
+	find: (way: FindWay) => void;
 	/** The picture of that camera, if playback shows it. */
 	video: (camera: CameraId) => HTMLVideoElement | null;
 };
@@ -54,13 +63,19 @@ function timelineRange(position: number, zoom: ZoomHours): DayRange {
 	return { from: Math.round(start), to: Math.round(end) };
 }
 
+/** The same stretch as a search, which starts at the playhead. */
+const searchAt = (position: number, zoom: ZoomHours): Search => ({
+	range: timelineRange(position, zoom),
+	start: Math.round(position),
+});
+
 /** One camera's recordings, filling the screen. */
 export function ReplayView({
 	camera,
 	cameras,
 	at,
 	clip,
-	stillsFirst,
+	findFirst,
 	controls,
 	onCamera,
 	onClose,
@@ -71,8 +86,8 @@ export function ReplayView({
 	/** Where to open, from a link or the wall. Null opens just before the newest footage. */
 	at: Moment | null;
 	clip: ClipTool;
-	/** Opens on the stills instead of the picture. */
-	stillsFirst: boolean;
+	/** Opens on the stills, or with a search for movement running. */
+	findFirst: FindWay | undefined;
 	controls?: Ref<ReplayControls>;
 	onCamera: (camera: CameraId) => void;
 	onClose: () => void;
@@ -83,14 +98,20 @@ export function ReplayView({
 	const [zoom, setZoom] = useState<ZoomHours>(24);
 	/** The stretches looked at in stills, each inside the one before. Empty shows the picture. */
 	const [looks, setLooks] = useState<readonly DayRange[]>(() =>
-		stillsFirst ? [timelineRange(at?.ms ?? 0, 24)] : [],
+		findFirst === "stills" ? [timelineRange(at?.ms ?? 0, 24)] : [],
 	);
 	const look = looks.at(-1);
+	const [search, setSearch] = useState<Search | null>(() =>
+		findFirst === "movement" ? searchAt(at?.ms ?? 0, 24) : null,
+	);
+	/** The box to watch. Another camera sees something else there, so it starts over with one. */
+	const [boxed, setBoxed] = useState({ camera, area: WHOLE_PICTURE });
+	const area = boxed.camera === camera ? boxed.area : WHOLE_PICTURE;
 	const {
 		zoom: picked,
 		style,
 		reset,
-	} = useZoom({ box: picture, enabled: look === undefined, picture: camera });
+	} = useZoom({ box: picture, enabled: look === undefined && search === null, picture: camera });
 	const wide = useMedia("(min-width: 900px)");
 	const scope = useMemo(() => [camera], [camera]);
 	const tracks = useMemo(() => [{ key: 0, camera }], [camera]);
@@ -115,9 +136,23 @@ export function ReplayView({
 		stopped.current = false;
 	}, [state, togglePicture]);
 	const toggleStills = useCallback(() => {
+		setSearch(null);
 		if (look) closeStills();
 		else setLooks([timelineRange(position, zoom)]);
 	}, [look, closeStills, position, zoom]);
+	const toggleMovement = useCallback(() => {
+		if (look) closeStills();
+		// A box is drawn on the whole picture, so the zoom goes back first.
+		reset();
+		setSearch(search ? null : searchAt(position, zoom));
+	}, [look, closeStills, reset, search, position, zoom]);
+	const changeZoom = (hours: ZoomHours) => {
+		setZoom(hours);
+		if (search) setSearch(searchAt(position, hours));
+	};
+	const result = useMovement(camera, day, search);
+	const { moves, step } = useMoves(result, search, area);
+	const move = moveAt(moves, position, step);
 	const widen = () => setLooks((current) => current.slice(0, -1));
 	const playFrom = (ms: number) => {
 		seekPicture(ms);
@@ -138,6 +173,19 @@ export function ReplayView({
 		togglePicture();
 	}, [togglePicture]);
 	const playback = { ...player, seek, toggle };
+	const showMove = useCallback(
+		(index: number) => {
+			const next = moves[index];
+			if (!next) return;
+			seekPicture(moveStart(next, step));
+			if (state === "paused") togglePicture();
+		},
+		[moves, step, seekPicture, state, togglePicture],
+	);
+
+	/** The movement on show, whose squares are marked on the picture until it is over. */
+	const current = moves[move];
+	const moving = current && position <= current.to + step ? current : null;
 
 	const here = cameras.findIndex((c) => c.id === camera);
 	const name = cameras[here]?.name ?? "Camera";
@@ -165,7 +213,7 @@ export function ReplayView({
 			setRate,
 			setQuality: (choice) => setQuality(choice === "sub" ? "sub" : "main"),
 			step: stepCamera,
-			stills: toggleStills,
+			find: (way) => (way === "stills" ? toggleStills() : toggleMovement()),
 			video: (id) => (id === camera ? video.current : null),
 		}),
 		[
@@ -181,6 +229,7 @@ export function ReplayView({
 			setRate,
 			stepCamera,
 			toggleStills,
+			toggleMovement,
 		],
 	);
 
@@ -191,7 +240,11 @@ export function ReplayView({
 		i: () => mark("from"),
 		o: () => mark("to"),
 		t: toggleStills,
-		Escape: looks.length > 1 ? widen : look ? closeStills : onClose,
+		m: toggleMovement,
+		n: search ? () => showMove(move + 1) : undefined,
+		N: search ? () => showMove(move - 1) : undefined,
+		Escape:
+			looks.length > 1 ? widen : look ? closeStills : search ? () => setSearch(null) : onClose,
 	});
 
 	return (
@@ -203,6 +256,16 @@ export function ReplayView({
 				data-zoomed={picked.scale > 1 ? "" : undefined}
 			>
 				<video ref={video} muted playsInline aria-label={name} style={style} onClick={toggle} />
+				{search && (
+					<MovementLayer
+						picture={picture}
+						video={video}
+						area={area}
+						move={moving}
+						onArea={(next) => setBoxed({ camera, area: next })}
+						onClick={toggle}
+					/>
+				)}
 				<ZoomBadge zoom={picked} onReset={reset} />
 				<PlaybackNote playback={playback} />
 				<div className="replay-stamp">
@@ -225,12 +288,28 @@ export function ReplayView({
 					onClose={closeStills}
 				/>
 			)}
+			{search && result && (
+				<MovementBar
+					result={result}
+					search={search}
+					area={area}
+					moves={moves}
+					step={step}
+					here={move}
+					outside={position < search.range.from || position > search.range.to}
+					onPick={showMove}
+					onWhole={() => setBoxed({ camera, area: WHOLE_PICTURE })}
+					onSearchHere={() => setSearch(searchAt(position, zoom))}
+					onClose={() => setSearch(null)}
+				/>
+			)}
 			<Timeline
 				spans={playback.spans}
 				position={position}
 				zoom={zoom}
 				wide={wide}
 				marks={clip.marks?.day === day ? clip.marks : null}
+				moves={moves}
 				onSeek={seek}
 			/>
 			<ClipBar
@@ -242,13 +321,14 @@ export function ReplayView({
 			<ReplayBar
 				playback={playback}
 				zoom={zoom}
-				onZoom={setZoom}
+				onZoom={changeZoom}
 				quality={quality === "main" ? "HD" : "SD"}
 				onQuality={() => setQuality(quality === "main" ? "sub" : "main")}
 				clock={false}
 				onMark={mark}
 				onSnapshot={look ? null : snapshot}
 				stills={{ open: look !== undefined, toggle: toggleStills }}
+				movement={{ open: search !== null, toggle: toggleMovement }}
 				closeLabel="Back to the wall"
 				onClose={onClose}
 			>

@@ -610,7 +610,7 @@ describe("playback menu", () => {
 				copySnapshot: (on) => done.push(`copySnapshot ${on}`),
 				copyLink: () => done.push("copyLink"),
 				open: (on) => done.push(`open ${on}`),
-				stills: (on) => done.push(`stills ${on}`),
+				find: (on, way) => done.push(`${way} ${on}`),
 				close: () => done.push("close"),
 				live: (on) => done.push(`live ${on}`),
 				leave: () => done.push("leave"),
@@ -700,6 +700,7 @@ describe("playback menu", () => {
 		const names = labels(menu.nodes);
 		expect(names).not.toContain("Save snapshot");
 		expect(names).not.toContain("Look through stills");
+		expect(names).not.toContain("Find movement");
 		expect(names).not.toContain("Back to the wall");
 		expect(names).not.toContain("Next camera, same moment");
 		const picture = find(menu.nodes, "Picture");
@@ -717,8 +718,9 @@ describe("playback menu", () => {
 		expect(labels(menu.nodes)).not.toContain("Open one camera");
 		press(menu.nodes, "Open full view");
 		press(menu.nodes, "Look through stills");
+		press(menu.nodes, "Find movement");
 		press(menu.nodes, "Save snapshot");
 		press(menu.nodes, "Watch live");
-		expect(done).toEqual(["open c", "stills c", "snapshot c", "live c"]);
+		expect(done).toEqual(["open c", "stills c", "movement c", "snapshot c", "live c"]);
 	});
 });

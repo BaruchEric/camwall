@@ -8,6 +8,8 @@ import {
 	DiscoverResponse,
 	type LoginChange,
 	LoginNeeded,
+	MotionLine,
+	type MotionRequest,
 	type NewCamera,
 	type NewRecorder,
 	ReplayDays,
@@ -77,6 +79,31 @@ export async function* readLines(body: ReadableStream<Uint8Array>): AsyncGenerat
 	}
 }
 
+/** An answer that comes one line of JSON at a time. A line with an error ends it. */
+async function* stream<T extends object>({
+	path,
+	schema,
+	body,
+	signal,
+}: {
+	path: string;
+	schema: z.ZodType<T>;
+	body: unknown;
+	signal: AbortSignal;
+}): AsyncGenerator<Exclude<T, { error: string }>> {
+	const response = await fetch(path, { ...send("POST", body), signal });
+	if (!response.ok || !response.body) {
+		throw problemIn(await response.json().catch(() => null), response.status);
+	}
+	for await (const text of readLines(response.body)) {
+		const line = schema.parse(JSON.parse(text));
+		if (isProblem(line)) throw new Error(line.error);
+		yield line as Exclude<T, { error: string }>;
+	}
+}
+
+const isProblem = (line: object): line is { error: string } => "error" in line;
+
 const Done = z.object({ ok: z.literal(true) });
 
 export const api = {
@@ -126,18 +153,12 @@ export const api = {
 			ms: Number(response.headers.get(CLIP_LENGTH_HEADER)) || clip.to - clip.from,
 		};
 	},
-	/** Stills from one camera's footage, handed over one line at a time as the recorder finds them. */
-	replayStills: async function* (request: StillsRequest, signal: AbortSignal) {
-		const response = await fetch("/api/replay/stills", { ...send("POST", request), signal });
-		if (!response.ok || !response.body) {
-			throw problemIn(await response.json().catch(() => null), response.status);
-		}
-		for await (const text of readLines(response.body)) {
-			const line = StillLine.parse(JSON.parse(text));
-			if ("error" in line) throw new Error(line.error);
-			yield line;
-		}
-	},
+	/** Stills from one camera's footage, handed over one at a time as the recorder finds them. */
+	replayStills: (request: StillsRequest, signal: AbortSignal) =>
+		stream({ path: "/api/replay/stills", schema: StillLine, body: request, signal }),
+	/** What moved in one camera's footage, handed over as the server reads it. */
+	replayMotion: (request: MotionRequest, signal: AbortSignal) =>
+		stream({ path: "/api/replay/motion", schema: MotionLine, body: request, signal }),
 	discover: async (body: DiscoverRequest): Promise<DiscoveredCamera[]> => {
 		const { cameras } = await call({
 			path: "/api/discover",

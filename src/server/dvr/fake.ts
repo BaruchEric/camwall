@@ -12,6 +12,7 @@ import {
 	encode,
 	type Message,
 	MessageReader,
+	NORMAL_RATE,
 	PULL_MS,
 	REPLAY,
 	SYSTEM,
@@ -23,6 +24,11 @@ import { splitNals } from "@/server/fmp4";
 const CHANNELS = 32;
 const DATE_ID = 1473;
 const FRAME_MS = 1000 / 15;
+const KEY_EVERY = 15;
+/** From this rate up the recorder sends key frames only, and at the higher one it skips some. */
+const KEYS_ONLY_RATE = 8000;
+const FEW_KEYS_RATE = 64_000;
+const FEW_KEYS_MS = 4800;
 const DAYS_BACK = 3;
 const HOUR_MINUTES = 60;
 
@@ -44,7 +50,25 @@ export function framesOf(clip: Buffer): FakeFrame[] {
 	return frames;
 }
 
-type Clips = { main: FakeFrame[]; sub: FakeFrame[] };
+type Clips = { main: FakeFrame[]; sub: FakeFrame[]; moving: FakeFrame[] };
+type Playing = Exclude<keyof Clips, "moving">;
+
+/**
+ * Channel 12 shows a still picture, except that a white box jumps about in its lower right for
+ * 20 seconds from minute 5, 15, 25 and so on. Every other channel moves all the time.
+ */
+export const MOVING_CHANNEL = 12;
+const MOVING_EVERY_MS = 600_000;
+const MOVING_FROM_MS = 300_000;
+const MOVING_FOR_MS = 20_000;
+
+/** The first frame of that clip has no box, and every other one has it somewhere else. */
+function movingFrame(clip: readonly FakeFrame[], ms: number, index: number): FakeFrame | undefined {
+	const into = (ms % MOVING_EVERY_MS) - MOVING_FROM_MS;
+	const moving = into >= 0 && into < MOVING_FOR_MS;
+	const frame = clip[moving ? 1 + (index % (clip.length - 1)) : 0];
+	return frame && { data: frame.data, key: index % KEY_EVERY === 0 };
+}
 
 /** Channel 2 records for ten minutes each hour. Every other channel records the whole day. */
 export function isRecorded(channel: number, minuteOfDay: number): boolean {
@@ -102,7 +126,10 @@ class Session {
 	#nextFrame = 0;
 	/** Every channel in the last mask, played on one clock the way the real recorder does. */
 	#channels: number[] = [];
-	#quality: keyof Clips = "sub";
+	#quality: Playing = "sub";
+	/** How far a pull moves the clock, in thousandths of normal. */
+	#rate = NORMAL_RATE;
+	#lastKey = new Map<number, number>();
 
 	constructor(socket: Socket, clips: Clips) {
 		this.#socket = socket;
@@ -178,22 +205,39 @@ class Session {
 				if ((mask >>> (channel - 1)) & 1) this.#channels.push(channel);
 			}
 		}
+		if (flags === Control.rate || flags === Control.seek) {
+			this.#rate = body.readUInt32BE(4) || NORMAL_RATE;
+		}
 		if (flags === Control.seek) {
+			this.#lastKey.clear();
 			this.#clock = body.readUInt32BE(8);
 			this.#nextFrame = this.#clock - (this.#clock % 1000);
 		}
 		this.#send(REPLAY, Code.control, body.subarray(0, 28));
 	}
 
+	/** Whether the rate lets this frame through. */
+	#sends(channel: number, frame: FakeFrame, ms: number): boolean {
+		if (this.#rate < KEYS_ONLY_RATE) return true;
+		if (!frame.key) return false;
+		if (this.#rate < FEW_KEYS_RATE) return true;
+		if (ms - (this.#lastKey.get(channel) ?? -FEW_KEYS_MS) < FEW_KEYS_MS) return false;
+		this.#lastKey.set(channel, ms);
+		return true;
+	}
+
 	#pull(): void {
-		this.#clock += PULL_MS;
+		this.#clock += (PULL_MS * this.#rate) / NORMAL_RATE;
 		const clips = this.#clips[this.#quality];
 		while (this.#channels.length > 0 && this.#nextFrame <= this.#clock) {
 			const ms = Math.round(this.#nextFrame);
-			const index = Math.round(ms / FRAME_MS) % clips.length;
-			const frame = clips[index];
+			const index = Math.round(ms / FRAME_MS);
 			for (const channel of this.#channels) {
-				if (!frame || !hasFrame(channel, ms)) continue;
+				const frame =
+					channel === MOVING_CHANNEL
+						? movingFrame(this.#clips.moving, ms, index)
+						: clips[index % clips.length];
+				if (!frame || !hasFrame(channel, ms) || !this.#sends(channel, frame, ms)) continue;
 				const head = Buffer.alloc(16);
 				head.writeUInt32BE(ms, 0);
 				head.writeUInt16BE(this.#quality === "main" ? 1280 : 640, 4);
@@ -211,7 +255,11 @@ class Session {
 export async function startFakeRecorder(clipDir: string, port = 0): Promise<Server> {
 	const read = async (name: string) =>
 		framesOf(Buffer.from(await Bun.file(join(clipDir, name)).arrayBuffer()));
-	const clips = { main: await read("clip-main.h264"), sub: await read("clip-sub.h264") };
+	const clips = {
+		main: await read("clip-main.h264"),
+		sub: await read("clip-sub.h264"),
+		moving: await read("clip-moving.h264"),
+	};
 	const server = createServer((socket) => new Session(socket, clips));
 	await new Promise<void>((resolve) => server.listen(port, "0.0.0.0", resolve));
 	return server;

@@ -8,6 +8,7 @@ import {
 	Play,
 	RotateCcw,
 	RotateCw,
+	ScanSearch,
 	Scissors,
 	X,
 } from "lucide-react";
@@ -23,6 +24,7 @@ import { REPLAY_RATES, type Span } from "@/shared/schema";
 import { Menu } from "@/web/components/ui";
 import { type ClipMarks, type ClipTool, clipState } from "@/web/lib/clip";
 import { keysTaken } from "@/web/lib/hooks";
+import { type Move, marksOf } from "@/web/lib/motion";
 import type { Playback } from "@/web/lib/playback";
 import {
 	barsIn,
@@ -107,6 +109,7 @@ export function Timeline({
 	zoom,
 	wide,
 	marks,
+	moves = [],
 	onSeek,
 }: {
 	spans: readonly Span[];
@@ -115,6 +118,8 @@ export function Timeline({
 	wide: boolean;
 	/** The clip being marked, if it is on this day. */
 	marks: ClipMarks | null;
+	/** Where a search found movement. */
+	moves?: readonly Move[];
 	onSeek: (ms: number) => void;
 }) {
 	const bar = useRef<HTMLDivElement>(null);
@@ -166,6 +171,13 @@ export function Timeline({
 					<span
 						key={item.left}
 						className="replay-span"
+						style={{ left: `${item.left * 100}%`, width: `${item.width * 100}%` }}
+					/>
+				))}
+				{barsIn(marksOf(moves, window), window).map((item) => (
+					<span
+						key={item.left}
+						className="replay-move"
 						style={{ left: `${item.left * 100}%`, width: `${item.width * 100}%` }}
 					/>
 				))}
@@ -257,6 +269,7 @@ export function ReplayBar({
 	onMark,
 	onSnapshot,
 	stills,
+	movement,
 	closeLabel,
 	onClose,
 	children,
@@ -273,6 +286,8 @@ export function ReplayBar({
 	onSnapshot: (() => void) | null;
 	/** Null on a wall with no tile selected, because stills are one camera's. */
 	stills: { open: boolean; toggle: () => void } | null;
+	/** The search for movement, null in the same case. */
+	movement: { open: boolean; toggle: () => void } | null;
 	closeLabel: string;
 	onClose: () => void;
 	children?: ReactNode;
@@ -395,47 +410,61 @@ export function ReplayBar({
 			</fieldset>
 			<span className="topbar-gap" />
 			{children}
-			<button
-				type="button"
-				className="chip"
-				title="Picture quality"
-				aria-label={`Picture quality: ${quality}. Change it.`}
-				onClick={onQuality}
-			>
-				{quality}
-			</button>
-			{stills && (
+			<span className="replay-group">
 				<button
 					type="button"
-					className={stills.open ? "tool tool-on" : "tool"}
-					aria-label="Look through stills"
-					aria-pressed={stills.open}
-					title="Look through stills to find a moment (T)"
-					onClick={stills.toggle}
+					className="chip"
+					title="Picture quality"
+					aria-label={`Picture quality: ${quality}. Change it.`}
+					onClick={onQuality}
 				>
-					<Images size={17} />
+					{quality}
 				</button>
-			)}
-			{onSnapshot && (
+				{stills && (
+					<button
+						type="button"
+						className={stills.open ? "tool tool-on" : "tool"}
+						aria-label="Look through stills"
+						aria-pressed={stills.open}
+						title="Look through stills to find a moment (T)"
+						onClick={stills.toggle}
+					>
+						<Images size={17} />
+					</button>
+				)}
+				{movement && (
+					<button
+						type="button"
+						className={movement.open ? "tool tool-on" : "tool"}
+						aria-label="Find movement"
+						aria-pressed={movement.open}
+						title="Find when something moved (M)"
+						onClick={movement.toggle}
+					>
+						<ScanSearch size={17} />
+					</button>
+				)}
+				{onSnapshot && (
+					<button
+						type="button"
+						className="tool"
+						aria-label="Save a snapshot"
+						title="Save a snapshot (S)"
+						onClick={onSnapshot}
+					>
+						<CameraIcon size={17} />
+					</button>
+				)}
 				<button
 					type="button"
 					className="tool"
-					aria-label="Save a snapshot"
-					title="Save a snapshot (S)"
-					onClick={onSnapshot}
+					aria-label={closeLabel}
+					title={`${closeLabel} (Esc)`}
+					onClick={onClose}
 				>
-					<CameraIcon size={17} />
+					<X size={17} />
 				</button>
-			)}
-			<button
-				type="button"
-				className="tool"
-				aria-label={closeLabel}
-				title={`${closeLabel} (Esc)`}
-				onClick={onClose}
-			>
-				<X size={17} />
-			</button>
+			</span>
 		</div>
 	);
 }
@@ -449,8 +478,9 @@ export function usePlaybackKeys(
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
 			if (keysTaken(event)) return;
-			// Space presses the still that has the focus, the way it does on any button.
-			if (event.key === " " && document.activeElement?.closest(".stills button")) return;
+			// Space presses the still or the moment that has the focus, the way it does on any button.
+			const pressed = ".stills button, .movement-bar button";
+			if (event.key === " " && document.activeElement?.closest(pressed)) return;
 			const run = keys[event.key];
 			if (run) run();
 			else if (event.key === " ") toggle();

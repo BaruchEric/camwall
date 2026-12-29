@@ -6,6 +6,8 @@ COPY . .
 RUN bun run build
 
 FROM oven/bun:1.4-slim
+# Finding movement has to decode video. Before the copies, so a new build of the app keeps it.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json bun.lock tsconfig.json ./
 RUN bun install --frozen-lockfile --production

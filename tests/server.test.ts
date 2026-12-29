@@ -9,7 +9,7 @@ import { startFakeRecorder } from "@/server/dvr/fake";
 import { Go2rtc } from "@/server/go2rtc";
 import { Login } from "@/server/login";
 import { Store } from "@/server/store";
-import { CameraId } from "@/shared/schema";
+import { CameraId, MotionLine } from "@/shared/schema";
 
 type Upstream = { url: string };
 
@@ -496,6 +496,57 @@ describe("recorders", () => {
 		expect(await connections()).toBe(before + 1);
 		await reader?.cancel();
 		expect(await settles(before)).toBe(before);
+	});
+
+	const motionOf = (body: object, signal?: AbortSignal) =>
+		fetch(`${base}/api/replay/motion`, {
+			method: "POST",
+			body: JSON.stringify(body),
+			...(signal && { signal }),
+		});
+
+	test("a search for movement reports as it goes and ends where it was told to", async () => {
+		const response = await motionOf({
+			camera: "yard",
+			day: await today(),
+			from: 3_600_000,
+			to: 3_900_000,
+		});
+		expect(response.status).toBe(200);
+		const lines = (await response.text())
+			.trim()
+			.split("\n")
+			.map((line) => MotionLine.parse(JSON.parse(line)));
+		expect(lines.at(-1)).toMatchObject({ upTo: 3_900_000 });
+		const moved = lines.flatMap((line) => ("moved" in line ? line.moved : []));
+		expect(moved.length).toBeGreaterThan(100);
+		// 576 squares of the picture, a bit each.
+		expect(moved.every(([, cells]) => Buffer.from(cells, "base64").length === 72)).toBe(true);
+	});
+
+	test("a search refuses a bad stretch and a camera with no recorder", async () => {
+		const ask = async (body: object) =>
+			(await motionOf({ camera: "yard", day: "2026-11-06", from: 0, to: 1000, ...body })).status;
+		expect(await ask({ to: 0 })).toBe(400);
+		expect(await ask({ to: 86_400_001 })).toBe(400);
+		expect(await ask({ day: "yesterday" })).toBe(400);
+		expect(await ask({ camera: "door" })).toBe(404);
+	});
+
+	test("two searches run at once, and leaving one makes room", async () => {
+		const whole = { camera: "yard", day: await today(), from: 0, to: 86_400_000 };
+		const leaving = new AbortController();
+		const running = await Promise.all([
+			motionOf(whole, leaving.signal),
+			motionOf(whole, leaving.signal),
+		]);
+		expect(running.map(({ status }) => status)).toEqual([200, 200]);
+		expect((await motionOf(whole)).status).toBe(429);
+		leaving.abort();
+		await Bun.sleep(100);
+		const next = await motionOf(whole);
+		expect(next.status).toBe(200);
+		await next.body?.cancel();
 	});
 
 	test("a clip refuses a bad stretch and a camera with no recorder", async () => {

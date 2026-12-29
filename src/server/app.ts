@@ -6,6 +6,7 @@ import { mergeSpans, readChannelSpans, readDays, testRecorder } from "@/server/d
 import { type Go2rtc, streamName } from "@/server/go2rtc";
 import { log } from "@/server/log";
 import { type Login, signedOut } from "@/server/login";
+import { readMotion } from "@/server/motion";
 import { discover } from "@/server/onvif";
 import { type RecorderPart, type ReplayChannel, ReplayMux } from "@/server/replay";
 import { readStills } from "@/server/stills";
@@ -26,6 +27,8 @@ import {
 	LoginRequest,
 	linkCameras,
 	MAX_REPLAY_TRACKS,
+	type MotionLine,
+	MotionRequest,
 	NewRecorder,
 	Quality,
 	type Recorder,
@@ -48,6 +51,9 @@ const MAX_CLIPS = 2;
 
 /** Sets of stills read at once. Each has a recorder connection of its own for some seconds. */
 const MAX_STILLS = 4;
+
+/** Searches for movement at once. Each reads the recorder's disk as fast as it goes. */
+const MAX_SEARCHES = 2;
 
 /** From a change of password to closing the sockets opened before it. */
 const SIGN_OUT_MS = 500;
@@ -90,6 +96,56 @@ export type AppDeps = {
 	staticDir: string;
 	allowedOrigins: readonly string[];
 };
+
+/**
+ * Sends what `read` finds, one line of JSON each, as it finds it. A failure partway is a last
+ * line that says so. `finished` runs once, when the reading ends or the viewer leaves.
+ */
+function lineResponse(
+	request: Request,
+	read: (signal: AbortSignal) => AsyncGenerator<unknown>,
+	finished: () => void,
+): Response {
+	const gone = new AbortController();
+	const signal = AbortSignal.any([request.signal, gone.signal]);
+
+	async function* lines() {
+		try {
+			for await (const value of read(signal)) yield `${JSON.stringify(value)}\n`;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : "The recorder did not answer";
+			yield `${JSON.stringify({ error: message })}\n`;
+		}
+	}
+
+	const reading = lines();
+	const encoder = new TextEncoder();
+	let open = true;
+	const finish = () => {
+		if (open) finished();
+		open = false;
+	};
+	const body = new ReadableStream<Uint8Array>({
+		async pull(controller) {
+			const { done, value } = await reading.next();
+			if (!done) {
+				controller.enqueue(encoder.encode(value));
+				return;
+			}
+			finish();
+			controller.close();
+		},
+		cancel() {
+			gone.abort();
+			// A slow viewer leaves the reading parked between lines, where no signal reaches it.
+			void reading.return();
+			finish();
+		},
+	});
+	return new Response(body, {
+		headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" },
+	});
+}
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 
@@ -178,6 +234,7 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 	const root = normalize(staticDir);
 	let clips = 0;
 	let stills = 0;
+	let searches = 0;
 	const sockets = new Set<ServerWebSocket<SocketData>>();
 
 	const view = (config: Config): AppState => ({ ...toPublic(config), login: login.on });
@@ -259,58 +316,56 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 		if (stills >= MAX_STILLS) return problem("Other stills are loading. Try again shortly.", 429);
 		stills++;
 		server.timeout(request, 0);
-		const gone = new AbortController();
-		const signal = AbortSignal.any([request.signal, gone.signal]);
-		const { recorder, channel } = source;
-
-		async function* lines() {
-			const line = (value: StillLine) => `${JSON.stringify(value)}\n`;
-			try {
+		const { recorder: address, channel } = source;
+		return lineResponse(
+			request,
+			async function* (signal): AsyncGenerator<StillLine> {
 				for await (const { slot, picture } of readStills({
-					address: recorder,
+					address,
 					channel,
 					...stretch,
 					signal,
 				})) {
-					yield line({
+					yield {
 						slot,
 						picture: picture && { ms: picture.ms, mp4: picture.mp4.toString("base64") },
-					});
+					};
 				}
-			} catch (error) {
-				yield line({
-					error: error instanceof Error ? error.message : "The recorder did not answer",
-				});
-			}
-		}
+			},
+			() => stills--,
+		);
+	}
 
-		const reading = lines();
-		const encoder = new TextEncoder();
-		let counted = true;
-		const finish = () => {
-			if (counted) stills--;
-			counted = false;
-		};
-		const body = new ReadableStream<Uint8Array>({
-			async pull(controller) {
-				const { done, value } = await reading.next();
-				if (!done) {
-					controller.enqueue(encoder.encode(value));
-					return;
+	/** Twice a second, how far the search has read and what moved since the last line. */
+	async function motionOf(request: Request, server: Server<SocketData>): Promise<Response> {
+		const asked = MotionRequest.safeParse(await readJson(request));
+		if (!asked.success) return problem(firstIssue(asked.error), 400);
+		const { camera, ...stretch } = asked.data;
+		const source = replaySource(store.config, camera);
+		if (!source) return problem("That camera has no recordings", 404);
+		if (searches >= MAX_SEARCHES) {
+			return problem("Other searches are running. Try again shortly.", 429);
+		}
+		searches++;
+		server.timeout(request, 0);
+		const { recorder: address, channel } = source;
+		return lineResponse(
+			request,
+			async function* (signal): AsyncGenerator<MotionLine> {
+				for await (const { upTo, movements } of readMotion({
+					address,
+					channel,
+					...stretch,
+					signal,
+				})) {
+					yield {
+						upTo,
+						moved: movements.map(({ ms, cells }) => [ms, Buffer.from(cells).toString("base64")]),
+					};
 				}
-				finish();
-				controller.close();
 			},
-			cancel() {
-				gone.abort();
-				// A slow viewer leaves the reading parked between pictures, where no signal reaches it.
-				void reading.return();
-				finish();
-			},
-		});
-		return new Response(body, {
-			headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" },
-		});
+			() => searches--,
+		);
 	}
 
 	async function serveStatic(pathname: string): Promise<Response> {
@@ -342,6 +397,8 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 		if (route === "POST /api/replay/clip") return clip(request, server);
 
 		if (route === "POST /api/replay/stills") return stillsOf(request, server);
+
+		if (route === "POST /api/replay/motion") return motionOf(request, server);
 
 		if (route === "POST /api/login") return signIn(request);
 		if (route === "PUT /api/login") return changeLogin(request);

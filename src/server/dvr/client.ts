@@ -302,21 +302,17 @@ export async function viewChannels(
 	await connection.request(REPLAY, Code.control, controlBody(view, 0, ms, target));
 }
 
-/** Sends the recorder's playback clock to `ms`. Frames that follow come from there. */
+/**
+ * Sends the recorder's playback clock to `ms`. Frames that follow come from there. `rate` is how
+ * far each pull then moves the clock, in thousandths of normal. From 8000 up, only key frames come.
+ */
 export async function moveReplay(
 	connection: DvrConnection,
 	target: ReplayTarget,
 	ms: number,
+	rate = NORMAL_RATE,
 ): Promise<void> {
 	connection.send(REPLAY, Code.reposition, words(1));
-	await connection.request(
-		REPLAY,
-		Code.control,
-		controlBody(Control.rate, NORMAL_RATE, ms, target),
-	);
-	await connection.request(
-		REPLAY,
-		Code.control,
-		controlBody(Control.seek, NORMAL_RATE, ms, target),
-	);
+	await connection.request(REPLAY, Code.control, controlBody(Control.rate, rate, ms, target));
+	await connection.request(REPLAY, Code.control, controlBody(Control.seek, rate, ms, target));
 }

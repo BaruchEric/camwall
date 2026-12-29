@@ -230,8 +230,7 @@ export type StillsRequest = z.infer<typeof StillsRequest>;
 
 /**
  * One line of the answer to a request for stills. `mp4` is a file with a single picture in it,
- * in base64, because the server can't decode video and every browser can. Null means nothing
- * was recorded in that slot.
+ * in base64, which the browser decodes. Null means nothing was recorded in that slot.
  */
 export const StillLine = z.union([
 	z.object({
@@ -241,6 +240,22 @@ export const StillLine = z.union([
 	z.object({ error: z.string() }),
 ]);
 export type StillLine = z.infer<typeof StillLine>;
+
+export const MotionRequest = z
+	.object({ camera: CameraId, day: Day, from: DayMs, to: DayMs })
+	.refine(({ from, to }) => to > from, "A search has to end after it starts");
+export type MotionRequest = z.infer<typeof MotionRequest>;
+
+/**
+ * One line of the answer to a search for movement: how far it has read, and each picture that
+ * differs from the one before it, with the squares that changed as base64 bits. The browser
+ * picks the squares that matter, so trying another part of the picture needs no second search.
+ */
+export const MotionLine = z.union([
+	z.object({ upTo: DayMs, moved: z.array(z.tuple([DayMs, z.base64()])) }),
+	z.object({ error: z.string() }),
+]);
+export type MotionLine = z.infer<typeof MotionLine>;
 
 /**
  * One replay socket carries several cameras, at most this many at once. Each binary message

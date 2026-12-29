@@ -23,7 +23,7 @@ import { type Fit, Wall } from "@/web/components/Wall";
 import { api } from "@/web/lib/api";
 import { clipState, useClip } from "@/web/lib/clip";
 import { readPref, useMedia, writePref } from "@/web/lib/hooks";
-import type { MenuSpec, ReplayMenu, TileCell } from "@/web/lib/menus";
+import type { FindWay, MenuSpec, ReplayMenu, TileCell } from "@/web/lib/menus";
 import { canCopyImage, copySnapshot, copyText, saveSnapshot } from "@/web/lib/snapshot";
 import { type Moment, momentText, parseMoment } from "@/web/lib/timeline";
 import {
@@ -69,6 +69,8 @@ const SHORTCUTS: { title: string; keys: [string, string][] }[] = [
 			["S", "Save a snapshot of the selected tile"],
 			["I and O", "Start and end a clip at this moment"],
 			["T", "Look through stills of the selected tile's camera"],
+			["M", "Find when something moved in front of that camera"],
+			["N and Shift+N", "Next and previous movement found"],
 			["+, - and 0", "Zoom in and out in full view, and back to the whole picture"],
 			["Esc", "From full view back to the wall, from the wall back to live"],
 			["P", "Back to live"],
@@ -122,7 +124,7 @@ function refFromUrl(state: AppState): ViewRef {
 }
 
 /** Playback, when it is on: the camera in full view, or null for the whole wall. */
-type Playback = { camera: CameraId | null; stills?: boolean };
+type Playback = { camera: CameraId | null; find?: FindWay | undefined };
 
 /**
  * A link can open playback: ?replay= for the wall, ?replay=<camera> for one camera, and
@@ -225,9 +227,9 @@ export function Workspace({
 
 	/** One camera's recordings, or the wall's when null, at the moment playback is at now. */
 	const showReplay = useCallback(
-		(camera: CameraId | null, stills = false) => {
+		(camera: CameraId | null, find?: FindWay) => {
 			if (inPlayback) setReplayAt((previous) => momentNow() ?? previous);
-			setPlayback({ camera, stills });
+			setPlayback({ camera, find });
 		},
 		[inPlayback, momentNow],
 	);
@@ -624,7 +626,7 @@ export function Workspace({
 					clip.save({ id: camera, name }, small ? "sub" : "main");
 				},
 				open: (camera) => showReplay(camera),
-				stills: (camera) => (replayCamera ? controls()?.stills() : showReplay(camera, true)),
+				find: (camera, way) => (replayCamera ? controls()?.find(way) : showReplay(camera, way)),
 				close: () => (replayCamera ? showReplay(null) : leaveReplay()),
 				live: (camera) => {
 					leaveReplay();
@@ -788,7 +790,7 @@ export function Workspace({
 							cameras={stepCameras}
 							at={replayAt}
 							clip={clip}
-							stillsFirst={playback?.stills === true}
+							findFirst={playback?.find}
 							controls={replayControls}
 							onCamera={(camera) => setPlayback({ camera })}
 							onClose={() => showReplay(null)}
@@ -804,7 +806,7 @@ export function Workspace({
 							controls={replayControls}
 							onSelect={(index) => dispatch({ type: "select", index })}
 							onOpen={(camera) => showReplay(camera)}
-							onStills={(camera) => showReplay(camera, true)}
+							onFind={showReplay}
 							onClose={leaveReplay}
 						/>
 					) : state.cameras.length === 0 ? (

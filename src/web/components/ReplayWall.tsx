@@ -21,6 +21,7 @@ import {
 import { type Fit, gridStyle, useWallLayout } from "@/web/components/Wall";
 import type { ClipTool } from "@/web/lib/clip";
 import { useMedia, useSize } from "@/web/lib/hooks";
+import type { FindWay } from "@/web/lib/menus";
 import { usePlayback } from "@/web/lib/playback";
 import { saveSnapshot } from "@/web/lib/snapshot";
 import type { Moment, ZoomHours } from "@/web/lib/timeline";
@@ -148,7 +149,7 @@ export function ReplayWall({
 	controls,
 	onSelect,
 	onOpen,
-	onStills,
+	onFind,
 	onClose,
 }: {
 	wall: WallState;
@@ -161,8 +162,8 @@ export function ReplayWall({
 	onSelect: (index: number | null) => void;
 	/** One camera in full view, at the same moment. */
 	onOpen: (camera: CameraId) => void;
-	/** The same, opening on that camera's stills. */
-	onStills: (camera: CameraId) => void;
+	/** The same, opening on one of the ways to find a moment. */
+	onFind: (camera: CameraId, way: FindWay) => void;
 	onClose: () => void;
 }) {
 	const grid = useRef<HTMLDivElement>(null);
@@ -256,7 +257,7 @@ export function ReplayWall({
 			setRate,
 			setQuality: setChoice,
 			step: () => undefined,
-			stills: () => undefined,
+			find: () => undefined,
 			video: videoOf,
 		}),
 		[day, position, now, paused, rate, choice, toggle, seek, setRate, videoOf],
@@ -266,10 +267,12 @@ export function ReplayWall({
 		if (selectedCamera?.hasReplay) onOpen(selectedCamera.id);
 	}, [selectedCamera, onOpen]);
 
-	const stills = clipCamera ? () => onStills(clipCamera.id) : undefined;
+	const stills = clipCamera ? () => onFind(clipCamera.id, "stills") : undefined;
+	const movement = clipCamera ? () => onFind(clipCamera.id, "movement") : undefined;
 
 	usePlaybackKeys(playback, {
 		t: stills,
+		m: movement,
 		s: snapshot,
 		i: () => mark("from"),
 		o: () => mark("to"),
@@ -367,6 +370,7 @@ export function ReplayWall({
 				onMark={mark}
 				onSnapshot={selectedCamera?.hasReplay ? snapshot : null}
 				stills={stills ? { open: false, toggle: stills } : null}
+				movement={movement ? { open: false, toggle: movement } : null}
 				closeLabel="Leave playback"
 				onClose={onClose}
 			/>

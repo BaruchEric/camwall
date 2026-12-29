@@ -40,6 +40,7 @@ import {
 	RotateCw,
 	Save,
 	Scan,
+	ScanSearch,
 	Scissors,
 	Settings,
 	Shrink,
@@ -226,6 +227,9 @@ export type ReplayStatus = {
 /** The clip being marked. `text` is null until both ends are on the day in view. */
 export type ClipStatus = { text: string | null; saving: boolean };
 
+/** The ways to find a moment in one camera's footage without watching for it. */
+export type FindWay = "stills" | "movement";
+
 export type ReplayCommands = {
 	toggle: () => void;
 	skip: (ms: number) => void;
@@ -239,8 +243,8 @@ export type ReplayCommands = {
 	saveClip: (camera: CameraId) => void;
 	/** One camera in full view, at the same moment. */
 	open: (camera: CameraId) => void;
-	/** Stills of that camera, to find a moment by eye. */
-	stills: (camera: CameraId) => void;
+	/** Stills of that camera, or a search for movement in it. */
+	find: (camera: CameraId, way: FindWay) => void;
 	/** What Esc does: from one camera back to the wall, from the wall back to live. */
 	close: () => void;
 	/** That camera live in full view. */
@@ -1202,7 +1206,14 @@ function replayMenu(ctx: MenuContext, replay: ReplayMenu, tile: CameraId | null)
 			label: "Look through stills",
 			icon: Images,
 			keys: "T",
-			run: () => commands.stills(camera),
+			run: () => commands.find(camera, "stills"),
+		});
+		nodes.push({
+			kind: "action",
+			label: "Find movement",
+			icon: ScanSearch,
+			keys: "M",
+			run: () => commands.find(camera, "movement"),
 		});
 		const framed = replay.hasFrame(camera);
 		nodes.push({
