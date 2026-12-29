@@ -9,7 +9,14 @@ import {
 	useState,
 } from "react";
 import { MAIN_CAP, MAIN_MIN_WIDTH, type QualityChoice } from "@/shared/quality";
-import { type CameraId, MAX_REPLAY_TRACKS, type PublicCamera, type Quality } from "@/shared/schema";
+import {
+	type Bookmark,
+	type CameraId,
+	MAX_REPLAY_TRACKS,
+	type PublicCamera,
+	type Quality,
+} from "@/shared/schema";
+import { BookmarksMenu } from "@/web/components/Bookmarks";
 import type { ReplayControls } from "@/web/components/Replay";
 import {
 	ClipBar,
@@ -19,6 +26,7 @@ import {
 	usePlaybackKeys,
 } from "@/web/components/ReplayParts";
 import { type Fit, gridStyle, useWallLayout } from "@/web/components/Wall";
+import { type BookmarkTool, bookmarksOn } from "@/web/lib/bookmarks";
 import type { ClipTool } from "@/web/lib/clip";
 import { useMedia, useSize } from "@/web/lib/hooks";
 import type { FindWay } from "@/web/lib/menus";
@@ -146,10 +154,12 @@ export function ReplayWall({
 	compact,
 	at,
 	clip,
+	bookmarks,
 	controls,
 	onSelect,
 	onOpen,
 	onFind,
+	onBookmark,
 	onClose,
 }: {
 	wall: WallState;
@@ -158,12 +168,15 @@ export function ReplayWall({
 	compact: boolean;
 	at: Moment | null;
 	clip: ClipTool;
+	bookmarks: BookmarkTool;
 	controls?: Ref<ReplayControls>;
 	onSelect: (index: number | null) => void;
 	/** One camera in full view, at the same moment. */
 	onOpen: (camera: CameraId) => void;
 	/** The same, opening on one of the ways to find a moment. */
 	onFind: (camera: CameraId, way: FindWay) => void;
+	/** Plays a bookmark, in its camera's full view. */
+	onBookmark: (bookmark: Bookmark) => void;
 	onClose: () => void;
 }) {
 	const grid = useRef<HTMLDivElement>(null);
@@ -269,12 +282,20 @@ export function ReplayWall({
 		if (selectedCamera?.hasReplay) onOpen(selectedCamera.id);
 	}, [selectedCamera, onOpen]);
 
+	/** Counts presses of the bookmark key, each of which opens the panel. */
+	const [bookmarkAsked, setBookmarkAsked] = useState(0);
+	const dayBookmarks = useMemo(
+		() => bookmarksOn(bookmarks.list, day, scope),
+		[bookmarks.list, day, scope],
+	);
+
 	const stills = clipCamera ? () => onFind(clipCamera.id, "stills") : undefined;
 	const movement = clipCamera ? () => onFind(clipCamera.id, "movement") : undefined;
 
 	usePlaybackKeys(playback, {
 		t: stills,
 		m: movement,
+		k: () => setBookmarkAsked((count) => count + 1),
 		s: snapshot,
 		i: () => mark("from"),
 		o: () => mark("to"),
@@ -349,6 +370,7 @@ export function ReplayWall({
 				zoom={zoom}
 				wide={wide}
 				marks={clip.marks?.day === day ? clip.marks : null}
+				bookmarks={dayBookmarks}
 				onSeek={seek}
 			/>
 			<ClipBar
@@ -373,6 +395,16 @@ export function ReplayWall({
 				onSnapshot={selectedCamera?.hasReplay ? snapshot : null}
 				stills={stills ? { open: false, toggle: stills } : null}
 				movement={movement ? { open: false, toggle: movement } : null}
+				bookmarks={
+					<BookmarksMenu
+						tool={bookmarks}
+						cameras={cameras}
+						camera={clipCamera}
+						moment={() => (day === null ? null : { day, ms: now() })}
+						openOn={bookmarkAsked}
+						onGo={onBookmark}
+					/>
+				}
 				closeLabel="Leave playback"
 				onClose={onClose}
 			/>

@@ -1684,6 +1684,30 @@ label {
 	pointer-events: none;
 }
 
+/* A bookmark: a flag over the recordings, on a line down through them. */
+.replay-bookmark {
+	position: absolute;
+	top: -9px;
+	bottom: -4px;
+	width: 2px;
+	margin-left: -1px;
+	/* The colour of the text, with an edge in the colour of the track, so the line shows on
+	   the band of recordings in both themes. */
+	background: var(--text);
+	box-shadow: 0 0 0 1px var(--panel);
+	pointer-events: none;
+}
+
+.replay-bookmark::before {
+	content: "";
+	position: absolute;
+	top: 0;
+	left: 0;
+	border: solid transparent;
+	border-width: 4px 0 4px 7px;
+	border-left-color: var(--text);
+}
+
 .replay-tick {
 	position: absolute;
 	bottom: 3px;
@@ -1723,7 +1747,8 @@ label {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
-	gap: 4px 12px;
+	/* Ten pixels across keeps one camera's controls on one row at 1280 with the list open. */
+	gap: 4px 10px;
 }
 
 .clip-bar {
@@ -1974,6 +1999,108 @@ label {
 .replay-bar .menu-panel:has(.replay-rates) {
 	left: 50%;
 	transform: translateX(-50%);
+}
+
+/* Bookmarks: this moment and a note to keep with it, then every one kept before. */
+.bookmarks {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: 340px;
+	max-width: calc(100vw - 34px);
+}
+
+.bookmarks-add,
+.bookmark-edit {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: 6px;
+}
+
+.bookmarks-here {
+	grid-column: 1 / -1;
+	font: 500 13px / 1.3 var(--umd);
+}
+
+.bookmarks-hint {
+	margin: 0;
+	color: var(--dim);
+	font-size: 13px;
+	line-height: 1.4;
+}
+
+.bookmarks-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-height: min(46vh, 340px);
+	margin: 0;
+	padding: 6px 0 0;
+	border-top: 1px solid var(--line);
+	overflow-y: auto;
+	list-style: none;
+}
+
+.bookmark {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+
+.bookmark-edit {
+	flex: 1;
+}
+
+.bookmark-go {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+	padding: 5px 6px;
+	border: 0;
+	border-radius: 4px;
+	background: none;
+	color: var(--text);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.bookmark-go:hover:not(:disabled),
+.bookmark-go:focus-visible {
+	background: var(--panel-up);
+}
+
+.bookmark-go:disabled {
+	color: var(--dim);
+	cursor: default;
+}
+
+.bookmark-when {
+	color: var(--dim);
+	font: 500 12px / 1.3 var(--umd);
+}
+
+.bookmark-note {
+	font-size: 14px;
+	line-height: 1.3;
+	overflow-wrap: anywhere;
+}
+
+/* On a phone the bar wraps, and the button can sit anywhere along it. */
+@media (max-width: 720px) {
+	.replay-bar .menu-panel:has(.bookmarks) {
+		position: fixed;
+		right: 8px;
+		bottom: 8px;
+		left: 8px;
+	}
+
+	.bookmarks {
+		width: auto;
+		max-width: none;
+	}
 }
 
 /* Stills: thumbnails across a stretch of the day, in place of the picture. */

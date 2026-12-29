@@ -36,16 +36,22 @@ export function Menu({
 	button,
 	active = false,
 	align = "end",
+	openOn = 0,
 	children,
 }: {
 	label: string;
 	button: ReactNode;
 	active?: boolean;
 	align?: "start" | "end";
+	/** Opens the panel each time this changes, for a key that does what the button does. */
+	openOn?: number;
 	children: (close: () => void) => ReactNode;
 }) {
 	const [open, setOpen] = useState(false);
 	const root = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		if (openOn > 0) setOpen(true);
+	}, [openOn]);
 	useEffect(() => {
 		if (!open) return;
 		const away = (event: PointerEvent) => {

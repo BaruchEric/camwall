@@ -10,7 +10,7 @@ import {
 } from "@dnd-kit/core";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { QualityChoice } from "@/shared/quality";
-import { type AppState, type CameraId, uniqueSlug, ViewId } from "@/shared/schema";
+import { type AppState, type Bookmark, type CameraId, uniqueSlug, ViewId } from "@/shared/schema";
 import { type MenuTrigger, triggerAt, useMenuTriggers } from "@/web/components/ContextMenu";
 import { WallMenu, type WallMenuContext } from "@/web/components/ContextMenuHost";
 import { Rail } from "@/web/components/Rail";
@@ -21,6 +21,7 @@ import { type Mode, TopBar } from "@/web/components/TopBar";
 import { Dialog } from "@/web/components/ui";
 import { type Fit, Wall } from "@/web/components/Wall";
 import { api } from "@/web/lib/api";
+import { useBookmarks } from "@/web/lib/bookmarks";
 import { clipState, useClip } from "@/web/lib/clip";
 import { readPref, useMedia, writePref } from "@/web/lib/hooks";
 import type { FindWay, MenuSpec, ReplayMenu, TileCell } from "@/web/lib/menus";
@@ -72,6 +73,7 @@ const SHORTCUTS: { title: string; keys: [string, string][] }[] = [
 			["I and O", "Start and end a clip at this moment"],
 			["T", "Look through stills of the selected tile's camera"],
 			["M", "Find when something moved in front of that camera"],
+			["K", "Bookmark this moment with a note, or go to one you kept"],
 			["N and Shift+N", "Next and previous movement found"],
 			["+, - and 0", "Zoom in and out in full view, and back to the whole picture"],
 			["Esc", "From full view back to the wall, from the wall back to live"],
@@ -171,6 +173,15 @@ export function Workspace({
 	const [menu, setMenu] = useState<OpenMenu | null>(null);
 	const [toast, setToast] = useState<string | null>(null);
 	const clip = useClip(setToast);
+	const stateNow = useRef(state);
+	stateNow.current = state;
+	const bookmarks = useBookmarks(
+		state.bookmarks,
+		(list) => onLoaded({ ...stateNow.current, bookmarks: list }),
+		setToast,
+	);
+	/** Changes when a bookmark opens, so playback starts over at its camera and moment. */
+	const [replayKey, setReplayKey] = useState(0);
 	const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
 	const [restarts, setRestarts] = useState<ReadonlyMap<CameraId, number>>(new Map());
 	const [isFullscreen, setIsFullscreen] = useState(false);
@@ -235,6 +246,12 @@ export function Workspace({
 		},
 		[inPlayback, momentNow],
 	);
+
+	const openBookmark = useCallback(({ camera, day, ms }: Bookmark) => {
+		setReplayAt({ day, ms });
+		setPlayback({ camera });
+		setReplayKey((value) => value + 1);
+	}, []);
 
 	/** Playback starts with what you are looking at: the camera in full view, or the wall. */
 	const changeMode = (mode: Mode) => {
@@ -789,13 +806,17 @@ export function Workspace({
 				>
 					{replayCamera ? (
 						<ReplayView
+							key={replayKey}
 							camera={replayCamera}
 							cameras={stepCameras}
+							names={cameras}
 							at={replayAt}
 							clip={clip}
+							bookmarks={bookmarks}
 							findFirst={playback?.find}
 							controls={replayControls}
 							onCamera={(camera) => setPlayback({ camera })}
+							onBookmark={openBookmark}
 							onClose={() => showReplay(null)}
 						/>
 					) : inPlayback ? (
@@ -806,10 +827,12 @@ export function Workspace({
 							compact={compact}
 							at={replayAt}
 							clip={clip}
+							bookmarks={bookmarks}
 							controls={replayControls}
 							onSelect={(index) => dispatch({ type: "select", index })}
 							onOpen={(camera) => showReplay(camera)}
 							onFind={showReplay}
+							onBookmark={openBookmark}
 							onClose={leaveReplay}
 						/>
 					) : state.cameras.length === 0 ? (

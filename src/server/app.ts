@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { join, normalize, sep } from "node:path";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import { z } from "zod";
@@ -14,6 +15,9 @@ import type { Store } from "@/server/store";
 import {
 	type AppState,
 	applyPatch,
+	type Bookmark,
+	BookmarkId,
+	BookmarkNote,
 	type Camera,
 	CameraId,
 	CLIP_LENGTH_HEADER,
@@ -26,9 +30,12 @@ import {
 	LoginChange,
 	LoginRequest,
 	linkCameras,
+	listBookmarks,
+	MAX_BOOKMARKS,
 	MAX_REPLAY_TRACKS,
 	type MotionLine,
 	MotionRequest,
+	NewBookmark,
 	NewRecorder,
 	Quality,
 	type Recorder,
@@ -60,6 +67,9 @@ const SIGN_OUT_MS = 500;
 
 /** All of the API a signed-out browser may use. */
 const OPEN_ROUTES = new Set(["POST /api/login", "POST /api/logout"]);
+
+/** What comes before the id in the address of one bookmark. */
+const BOOKMARK_PATH = "/api/bookmarks/";
 
 const CSP = [
 	"default-src 'self'",
@@ -179,6 +189,19 @@ async function readJson(request: Request): Promise<unknown> {
 		return null;
 	}
 }
+
+/** Thrown inside a store update to call it off. Nothing is written. */
+class Refused extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+	) {
+		super(message);
+	}
+}
+
+const newBookmarkId = () =>
+	BookmarkId.parse(Array.from(randomBytes(12), (byte) => (byte % 36).toString(36)).join(""));
 
 /** A camera's recorder and channel, if it has recordings. */
 function replaySource(config: Config, id: string | undefined) {
@@ -368,6 +391,52 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 		);
 	}
 
+	/** The checks run inside the update, so two writes at once cannot get past them together. */
+	async function changeBookmarks(
+		change: (bookmarks: readonly Bookmark[], config: Config) => Bookmark[],
+	): Promise<Response> {
+		try {
+			const next = await store.update((config) => ({
+				...config,
+				bookmarks: change(config.bookmarks, config),
+			}));
+			return json({ bookmarks: listBookmarks(next) });
+		} catch (error) {
+			if (error instanceof Refused) return problem(error.message, error.status);
+			throw error;
+		}
+	}
+
+	async function addBookmark(request: Request): Promise<Response> {
+		const body = NewBookmark.safeParse(await readJson(request));
+		if (!body.success) return problem(firstIssue(body.error), 400);
+		return changeBookmarks((bookmarks, { cameras }) => {
+			if (!cameras.some((c) => c.id === body.data.camera)) throw new Refused("No such camera", 400);
+			if (bookmarks.length >= MAX_BOOKMARKS) {
+				throw new Refused(
+					`There are ${MAX_BOOKMARKS} bookmarks already. Delete some to add more.`,
+					400,
+				);
+			}
+			return [...bookmarks, { ...body.data, id: newBookmarkId(), created: Date.now() }];
+		});
+	}
+
+	async function noteBookmark(request: Request, id: BookmarkId): Promise<Response> {
+		const body = BookmarkNote.safeParse(await readJson(request));
+		if (!body.success) return problem(firstIssue(body.error), 400);
+		return changeBookmarks((bookmarks) => {
+			if (!bookmarks.some((m) => m.id === id)) throw new Refused("No such bookmark", 404);
+			return bookmarks.map((m) => (m.id === id ? { ...m, note: body.data.note } : m));
+		});
+	}
+
+	const removeBookmark = (id: BookmarkId): Promise<Response> =>
+		changeBookmarks((bookmarks) => {
+			if (!bookmarks.some((m) => m.id === id)) throw new Refused("No such bookmark", 404);
+			return bookmarks.filter((m) => m.id !== id);
+		});
+
 	async function serveStatic(pathname: string): Promise<Response> {
 		const path = normalize(join(root, pathname));
 		const file = path.startsWith(root + sep) ? Bun.file(path) : null;
@@ -493,6 +562,14 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 				recorders: config.recorders.filter((r) => r.id !== forget[1]),
 			}));
 			return json(view(next));
+		}
+
+		if (route === "GET /api/bookmarks") return json({ bookmarks: listBookmarks(store.config) });
+		if (route === "POST /api/bookmarks") return addBookmark(request);
+		if (pathname.startsWith(BOOKMARK_PATH) && ["PUT", "DELETE"].includes(request.method)) {
+			const id = BookmarkId.safeParse(pathname.slice(BOOKMARK_PATH.length));
+			if (!id.success) return problem("No such bookmark", 404);
+			return request.method === "PUT" ? noteBookmark(request, id.data) : removeBookmark(id.data);
 		}
 
 		if (route === "GET /api/replay/days" || route === "GET /api/replay/spans") {

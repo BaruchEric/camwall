@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
 	AppState,
+	type Bookmark,
+	BookmarkList,
 	CLIP_LENGTH_HEADER,
 	type ClipRequest,
 	type DiscoveredCamera,
@@ -10,6 +12,7 @@ import {
 	LoginNeeded,
 	MotionLine,
 	type MotionRequest,
+	type NewBookmark,
 	type NewCamera,
 	type NewRecorder,
 	ReplayDays,
@@ -131,6 +134,19 @@ export const api = {
 			schema: AppState,
 			init: { method: "DELETE" },
 		}),
+	bookmarks: async (): Promise<Bookmark[]> =>
+		(await call({ path: "/api/bookmarks", schema: BookmarkList })).bookmarks,
+	addBookmark: async (bookmark: NewBookmark): Promise<Bookmark[]> =>
+		(await call({ path: "/api/bookmarks", schema: BookmarkList, init: send("POST", bookmark) }))
+			.bookmarks,
+	noteBookmark: async (id: string, note: string): Promise<Bookmark[]> => {
+		const path = `/api/bookmarks/${encodeURIComponent(id)}`;
+		return (await call({ path, schema: BookmarkList, init: send("PUT", { note }) })).bookmarks;
+	},
+	removeBookmark: async (id: string): Promise<Bookmark[]> => {
+		const path = `/api/bookmarks/${encodeURIComponent(id)}`;
+		return (await call({ path, schema: BookmarkList, init: { method: "DELETE" } })).bookmarks;
+	},
 	/** Every day any of these cameras holds footage for. */
 	replayDays: async (cameras: readonly string[]): Promise<string[]> => {
 		const query = new URLSearchParams({ cameras: cameras.join(",") });

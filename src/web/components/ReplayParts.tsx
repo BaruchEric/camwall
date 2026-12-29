@@ -22,8 +22,9 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { REPLAY_RATES, type Span } from "@/shared/schema";
+import { type Bookmark, REPLAY_RATES, type Span } from "@/shared/schema";
 import { Menu } from "@/web/components/ui";
+import { bookmarkNear } from "@/web/lib/bookmarks";
 import { type ClipMarks, type ClipTool, clipState } from "@/web/lib/clip";
 import { rateName, rateText, stepRate } from "@/web/lib/frames";
 import { keysTaken } from "@/web/lib/hooks";
@@ -45,6 +46,8 @@ import {
 } from "@/web/lib/timeline";
 
 const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+/** How near the pointer has to come to a bookmark's line to mean it. */
+const BOOKMARK_REACH_PX = 7;
 
 function CalendarPanel({
 	days,
@@ -113,6 +116,7 @@ export function Timeline({
 	wide,
 	marks,
 	moves = [],
+	bookmarks = [],
 	onSeek,
 }: {
 	spans: readonly Span[];
@@ -123,6 +127,8 @@ export function Timeline({
 	marks: ClipMarks | null;
 	/** Where a search found movement. */
 	moves?: readonly Move[];
+	/** This day's bookmarks for the cameras on show. */
+	bookmarks?: readonly Bookmark[];
 	onSeek: (ms: number) => void;
 }) {
 	const bar = useRef<HTMLDivElement>(null);
@@ -137,8 +143,15 @@ export function Timeline({
 		const box = bar.current?.getBoundingClientRect();
 		return box ? (event.clientX - box.left) / box.width : 0;
 	};
+	/** The bookmark the pointer is on, which a click then lands on to the millisecond. */
+	const bookmarkAt = (ms: number) => {
+		const width = bar.current?.clientWidth ?? 0;
+		if (width === 0) return null;
+		return bookmarkNear(bookmarks, ms, ((window.end - window.start) * BOOKMARK_REACH_PX) / width);
+	};
 	const bars = barsIn(spans, window);
-	const head = fractionOf(hover ?? position, window);
+	const pointed = hover === null ? null : bookmarkAt(hover);
+	const head = fractionOf(pointed?.ms ?? hover ?? position, window);
 	const clipFrom = marks?.from ?? marks?.to ?? null;
 	const clipTo = marks?.to ?? marks?.from ?? null;
 	const [clip] =
@@ -162,7 +175,8 @@ export function Timeline({
 			onPointerMove={(event) => setHover(msAt(fractionAt(event), window))}
 			onPointerUp={(event) => {
 				setDragging(false);
-				onSeek(msAt(fractionAt(event), window));
+				const ms = msAt(fractionAt(event), window);
+				onSeek(bookmarkAt(ms)?.ms ?? ms);
 			}}
 			onPointerCancel={() => setDragging(false)}
 			onPointerLeave={() => {
@@ -190,6 +204,15 @@ export function Timeline({
 						style={{ left: `${clip.left * 100}%`, width: `${clip.width * 100}%` }}
 					/>
 				)}
+				{bookmarks
+					.filter((item) => item.ms >= window.start && item.ms <= window.end)
+					.map((item) => (
+						<span
+							key={item.id}
+							className="replay-bookmark"
+							style={{ left: `${fractionOf(item.ms, window) * 100}%` }}
+						/>
+					))}
 			</div>
 			{ticksIn(window, wide).map((tick) => (
 				<span key={tick.ms} className="replay-tick" style={{ left: `${tick.left * 100}%` }}>
@@ -199,7 +222,7 @@ export function Timeline({
 			<span className="replay-head" style={{ left: `${fractionOf(position, window) * 100}%` }} />
 			{hover !== null && (
 				<span className="replay-hover" style={{ left: `${head * 100}%` }}>
-					{clockText(hover)}
+					{pointed ? `${clockText(pointed.ms)} ${pointed.note || "Bookmark"}` : clockText(hover)}
 				</span>
 			)}
 		</div>
@@ -273,6 +296,7 @@ export function ReplayBar({
 	onSnapshot,
 	stills,
 	movement,
+	bookmarks,
 	closeLabel,
 	onClose,
 	children,
@@ -291,6 +315,8 @@ export function ReplayBar({
 	stills: { open: boolean; toggle: () => void } | null;
 	/** The search for movement, null in the same case. */
 	movement: { open: boolean; toggle: () => void } | null;
+	/** The bookmark button and its panel. */
+	bookmarks: ReactNode;
 	closeLabel: string;
 	onClose: () => void;
 	children?: ReactNode;
@@ -455,6 +481,7 @@ export function ReplayBar({
 				>
 					{quality}
 				</button>
+				{bookmarks}
 				{stills && (
 					<button
 						type="button"

@@ -19,6 +19,7 @@ Most recorders ship a Windows client or a plugin that stopped working years ago.
 - **Stills.** See one camera's whole day as 24 pictures, pick the one before something changed, and get 24 more from that hour. Three picks take you from a day to within seconds of the moment.
 - **Movement.** Drag a box around a door or a machine, and get every time something moved there, as a list and as marks on the timeline.
 - **Clips.** Mark a start and an end in playback and save that stretch as an MP4, up to five minutes.
+- **Bookmarks.** Keep a camera and a moment with a note. Every device sees it, as a flag on the timeline and a row in a list that plays it.
 - **Zoom.** In full view, live or playback, the wheel or a pinch zooms up to 8x and a drag moves around.
 - **Login.** One password in front of the whole thing, if you set one. See [Security](#security).
 - **Phones.** The camera list becomes a drawer and the wall scrolls in two columns.
@@ -77,6 +78,8 @@ To find when something moved, press `M`, or on a wall press it with a tile selec
 
 To keep footage, press `I` where a clip should start and `O` where it should end, or use Start and End in the bar, then choose Save clip. On a wall it saves the selected tile's camera. You get an ordinary MP4 at the recorder's own quality, HD unless you picked SD, with no transcoding. It starts on the key frame at or just before your mark, because a picture can't be decoded from anywhere else. Gaps in the recording close up, so a clip across one runs shorter than the stretch you marked. The marks stay when you step to another camera, which makes it quick to save the same stretch from several.
 
+To come back to a moment, press `K` or the bookmark button in the bar. The panel names the camera and the time on screen. Type a note if you want one and press `Enter`. On a wall the bookmark goes to the selected tile's camera. Each bookmark is a small flag on the timeline of its day, and pointing at the flag shows the note. A click on the flag plays from there. Its row in the panel does the same from anywhere, opening the camera and the day first if they aren't on screen. The pencil changes the note, and the bin deletes the bookmark on a second click. Bookmarks are kept in `config.json` on the server, 500 at most with notes up to 200 characters, so every device has the same ones. A page that is already open picks up new ones when its window next gets the focus. Removing a camera removes its bookmarks.
+
 Snapshots and clips are named after the camera and the time of the footage.
 
 Copy link to this moment gives an address that opens there: `?view=group:yard&replay=&at=2026-11-06T10:05:00` for a wall, or `?replay=gate&at=2026-11-06T10:05:00` for one camera.
@@ -94,6 +97,7 @@ Copy link to this moment gives an address that opens there: `?view=group:yard&re
 | `M`                   | Find when something moved there                              |
 | `N`, `Shift+N`        | Next and previous movement found                             |
 | `I`, `O`              | Start and end a clip at this moment                          |
+| `K`                   | Bookmark this moment with a note, or go to one you kept      |
 | `+`, `-`, `0`         | Zoom in and out in full view, and back to the whole picture  |
 | `Esc`                 | From stills back to the picture, one stretch at a time       |
 |                       | From a search for movement back to the picture alone         |
@@ -164,7 +168,7 @@ bun run typecheck && bun run lint && bun run test && bun run build
 
 `bun run e2e` drives the demo stack in Chrome and needs Node and a local Chrome. Its last part sets a throwaway password on the demo and takes it off again. `CAMWALL_BROWSER=webkit node e2e/stills.mjs` checks stills in Safari's engine, once `bunx playwright-core install webkit` has fetched it.
 
-The server needs `ffmpeg` on its path to find movement, and so do the tests. The Docker image has it. Everything else works without it. `e2e/motion.mjs` and `e2e/step.mjs` take `CAMWALL_BROWSER=webkit` too.
+The server needs `ffmpeg` on its path to find movement, and so do the tests. The Docker image has it. Everything else works without it. `e2e/motion.mjs`, `e2e/step.mjs` and `e2e/bookmarks.mjs` take `CAMWALL_BROWSER=webkit` too.
 
 If Docker already uses port 8090, put `PORT=8091` in `.env.local` before running
 `bun run start` or `bun run dev`. Bun loads this local file automatically; the

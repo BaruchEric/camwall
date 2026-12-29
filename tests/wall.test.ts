@@ -13,6 +13,7 @@ import {
 const state = AppState.parse({
 	login: false,
 	recorders: [],
+	bookmarks: [],
 	cameras: ["a", "b", "c", "d", "e"].map((id, i) => ({
 		id,
 		name: id.toUpperCase(),

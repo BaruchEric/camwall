@@ -31,6 +31,7 @@ const id = (value: string) => CameraId.parse(value);
 const state = AppState.parse({
 	login: false,
 	recorders: [],
+	bookmarks: [],
 	cameras: ["a", "b", "c", "d", "e"].map((name, i) => ({
 		id: name,
 		name: name.toUpperCase(),
@@ -494,6 +495,7 @@ describe("wall menu", () => {
 			groups: [],
 			views: [],
 			recorders: [],
+			bookmarks: [],
 			login: false,
 		});
 		const { ctx } = harness({ state: empty, wall: initialWall({ kind: "all" }, empty) });

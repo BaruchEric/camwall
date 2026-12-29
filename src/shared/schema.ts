@@ -79,12 +79,50 @@ export const View = z.object({
 });
 export type View = z.infer<typeof View>;
 
+/** A calendar date on the recorder's own clock. */
+export const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+export const DAY_MS = 86_400_000;
+const DayMs = z.number().int().min(0).max(DAY_MS);
+
+export const BookmarkId = z
+	.string()
+	.regex(/^[a-z0-9]{12}$/)
+	.brand<"BookmarkId">();
+export type BookmarkId = z.infer<typeof BookmarkId>;
+
+/** Bookmarks live in the config, which is written whole on every change, so their number has a limit. */
+export const MAX_BOOKMARKS = 500;
+
+const Note = z.string().trim().max(200);
+
+/** A moment in a camera's footage that somebody wants to find again. */
+export const Bookmark = z.object({
+	id: BookmarkId,
+	camera: CameraId,
+	day: Day,
+	ms: DayMs,
+	note: Note,
+	created: z.number().int(),
+});
+export type Bookmark = z.infer<typeof Bookmark>;
+
+export const NewBookmark = Bookmark.omit({ id: true, created: true }).extend({
+	note: Note.default(""),
+});
+export type NewBookmark = z.infer<typeof NewBookmark>;
+
+export const BookmarkNote = z.object({ note: Note });
+export type BookmarkNote = z.infer<typeof BookmarkNote>;
+
+export const BookmarkList = z.object({ bookmarks: z.array(Bookmark) });
+
 export const Config = z.object({
 	version: z.literal(1),
 	cameras: z.array(Camera).max(256),
 	groups: z.array(Group).max(64),
 	views: z.array(View).max(64),
 	recorders: z.array(Recorder).max(16).default([]),
+	bookmarks: z.array(Bookmark).max(MAX_BOOKMARKS).default([]),
 });
 export type Config = z.infer<typeof Config>;
 
@@ -107,6 +145,8 @@ export const AppState = z.object({
 	groups: z.array(Group),
 	views: z.array(View),
 	recorders: z.array(PublicRecorder),
+	/** By day, then by time of day. */
+	bookmarks: z.array(Bookmark),
 	/** Whether Camwall asks for a password. */
 	login: z.boolean(),
 });
@@ -186,10 +226,6 @@ export const NewRecorder = z.object({
 });
 export type NewRecorder = z.infer<typeof NewRecorder>;
 
-/** A calendar date on the recorder's own clock. */
-export const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-export const DAY_MS = 86_400_000;
-const DayMs = z.number().int().min(0).max(DAY_MS);
 /** Below 1 is slow motion: the viewer plays what it has more slowly, and the recorder is asked for nothing new. */
 export const REPLAY_RATES = [0.25, 0.5, 1, 2, 4, 8] as const;
 export type ReplayRate = (typeof REPLAY_RATES)[number];
@@ -294,7 +330,15 @@ export const ReplayEvent = z.discriminatedUnion("type", [
 export type ReplayEvent = z.infer<typeof ReplayEvent>;
 
 export function emptyConfig(): Config {
-	return { version: 1, cameras: [], groups: [], views: [], recorders: [] };
+	return { version: 1, cameras: [], groups: [], views: [], recorders: [], bookmarks: [] };
+}
+
+/** The bookmarks whose camera still exists, by day and then by time of day. */
+export function listBookmarks({ cameras, bookmarks }: Config): Bookmark[] {
+	const cameraIds = new Set(cameras.map((c) => c.id));
+	return bookmarks
+		.filter((m) => cameraIds.has(m.camera))
+		.sort((a, b) => (a.day === b.day ? a.ms - b.ms : a.day < b.day ? -1 : 1));
 }
 
 export function toPublic(config: Config): Omit<AppState, "login"> {
@@ -313,6 +357,7 @@ export function toPublic(config: Config): Omit<AppState, "login"> {
 			name,
 			cameras: config.cameras.filter((c) => c.replay?.recorder === id).length,
 		})),
+		bookmarks: listBookmarks(config),
 	};
 }
 
@@ -361,6 +406,7 @@ export function reconcile(config: Config): Config {
 			...v,
 			slots: v.slots.map((s) => (s !== null && cameraIds.has(s) ? s : null)),
 		})),
+		bookmarks: config.bookmarks.filter((m) => cameraIds.has(m.camera)),
 	};
 }
 

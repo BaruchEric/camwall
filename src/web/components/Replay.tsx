@@ -9,7 +9,15 @@ import {
 	useState,
 } from "react";
 import type { QualityChoice } from "@/shared/quality";
-import type { CameraId, DayRange, PublicCamera, Quality, ReplayRate } from "@/shared/schema";
+import type {
+	Bookmark,
+	CameraId,
+	DayRange,
+	PublicCamera,
+	Quality,
+	ReplayRate,
+} from "@/shared/schema";
+import { BookmarksMenu } from "@/web/components/Bookmarks";
 import { MovementBar, MovementLayer } from "@/web/components/Movement";
 import {
 	ClipBar,
@@ -20,6 +28,7 @@ import {
 } from "@/web/components/ReplayParts";
 import { StillsSheet } from "@/web/components/StillsSheet";
 import { ZoomBadge } from "@/web/components/ZoomBadge";
+import { type BookmarkTool, bookmarksOn } from "@/web/lib/bookmarks";
 import type { ClipTool } from "@/web/lib/clip";
 import { useMedia } from "@/web/lib/hooks";
 import type { FindWay, ReplayStatus } from "@/web/lib/menus";
@@ -75,23 +84,31 @@ const searchAt = (position: number, zoom: ZoomHours): Search => ({
 export function ReplayView({
 	camera,
 	cameras,
+	names,
 	at,
 	clip,
+	bookmarks,
 	findFirst,
 	controls,
 	onCamera,
+	onBookmark,
 	onClose,
 }: {
 	camera: CameraId;
 	/** What the camera steps go through: the wall's cameras with recordings. */
 	cameras: readonly PublicCamera[];
+	/** Every camera, for the bookmarks of the ones not on the wall. */
+	names: ReadonlyMap<CameraId, PublicCamera>;
 	/** Where to open, from a link or the wall. Null opens just before the newest footage. */
 	at: Moment | null;
 	clip: ClipTool;
+	bookmarks: BookmarkTool;
 	/** Opens on the stills, or with a search for movement running. */
 	findFirst: FindWay | undefined;
 	controls?: Ref<ReplayControls>;
 	onCamera: (camera: CameraId) => void;
+	/** Plays a bookmark of another camera or another day. */
+	onBookmark: (bookmark: Bookmark) => void;
 	onClose: () => void;
 }) {
 	const video = useRef<HTMLVideoElement>(null);
@@ -214,6 +231,17 @@ export function ReplayView({
 	}, [name, day, now]);
 	const mark = (end: "from" | "to") => clip.mark(end, day === null ? null : { day, ms: now() });
 
+	/** Counts presses of the bookmark key, each of which opens the panel. */
+	const [bookmarkAsked, setBookmarkAsked] = useState(0);
+	const dayBookmarks = useMemo(
+		() => bookmarksOn(bookmarks.list, day, scope),
+		[bookmarks.list, day, scope],
+	);
+	const goBookmark = (bookmark: Bookmark) => {
+		if (bookmark.camera === camera && bookmark.day === day) seek(bookmark.ms);
+		else onBookmark(bookmark);
+	};
+
 	useImperativeHandle(
 		controls,
 		() => ({
@@ -253,6 +281,7 @@ export function ReplayView({
 		o: () => mark("to"),
 		t: toggleStills,
 		m: toggleMovement,
+		k: () => setBookmarkAsked((count) => count + 1),
 		n: search ? () => showMove(move + 1) : undefined,
 		N: search ? () => showMove(move - 1) : undefined,
 		Escape:
@@ -322,6 +351,7 @@ export function ReplayView({
 				wide={wide}
 				marks={clip.marks?.day === day ? clip.marks : null}
 				moves={moves}
+				bookmarks={dayBookmarks}
 				onSeek={seek}
 			/>
 			<ClipBar
@@ -341,6 +371,16 @@ export function ReplayView({
 				onSnapshot={look ? null : snapshot}
 				stills={{ open: look !== undefined, toggle: toggleStills }}
 				movement={{ open: search !== null, toggle: toggleMovement }}
+				bookmarks={
+					<BookmarksMenu
+						tool={bookmarks}
+						cameras={names}
+						camera={names.get(camera) ?? null}
+						moment={() => (day === null ? null : { day, ms: now() })}
+						openOn={bookmarkAsked}
+						onGo={goBookmark}
+					/>
+				}
 				closeLabel="Back to the wall"
 				onClose={onClose}
 			>
