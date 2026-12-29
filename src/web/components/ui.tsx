@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export function Dialog({
 	title,
@@ -52,7 +52,9 @@ export function Menu({
 	useEffect(() => {
 		if (openOn > 0) setOpen(true);
 	}, [openOn]);
-	useEffect(() => {
+	// Set up with the panel, not a moment after it shows. A key pressed in that moment would
+	// miss this and leave the view behind the panel.
+	useLayoutEffect(() => {
 		if (!open) return;
 		const away = (event: PointerEvent) => {
 			if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);

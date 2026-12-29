@@ -20,8 +20,6 @@ const HOLD_MS = 500;
 const HOLD_SLOP = 10;
 /** How long the pointer may cross other rows on its way into an open submenu. */
 const HOVER_MS = 140;
-/** The finger that opened a sheet lifts about now, and that lift must not close it. */
-const SHEET_GUARD_MS = 400;
 const EDGE = 8;
 
 const FIELDS = "input, textarea, select, [contenteditable]";
@@ -666,7 +664,11 @@ export function ContextMenu({
 }) {
 	const root = useRef<HTMLDivElement>(null);
 	const hover = useRef<ReturnType<typeof setTimeout>>(undefined);
-	const openedAt = useRef(Date.now());
+	/**
+	 * A press that began on the scrim. The finger that opened the sheet began on what it held,
+	 * and its lift lands on the scrim as a click however long the hold was.
+	 */
+	const scrimPressed = useRef(false);
 	const [path, setPath] = useState<Opened[]>([]);
 	const [viaKeys, setViaKeys] = useState(keyboard);
 	const host = useMemo(() => document.querySelector("dialog[open]") ?? document.body, []);
@@ -846,8 +848,13 @@ export function ContextMenu({
 					type="button"
 					className="ctx-scrim"
 					aria-label="Close the menu"
-					onClick={() => {
-						if (Date.now() - openedAt.current > SHEET_GUARD_MS) onClose();
+					onPointerDown={() => {
+						scrimPressed.current = true;
+					}}
+					onClick={(event) => {
+						// A click from the keyboard has no press before it and counts all the same.
+						if (scrimPressed.current || event.detail === 0) onClose();
+						scrimPressed.current = false;
 					}}
 				/>
 			)}

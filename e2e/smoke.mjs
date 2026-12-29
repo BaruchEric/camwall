@@ -493,7 +493,8 @@ const held = await mobile.locator('[data-tile="0"] .picture').boundingBox();
 const touch = await phone.newCDPSession(mobile);
 const point = { x: held.x + held.width / 2, y: held.y + held.height / 2 };
 await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
-await mobile.waitForTimeout(800);
+// A long hold. The lift lands on the sheet's backdrop as a click, and must not close it.
+await mobile.waitForTimeout(1300);
 await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 await mobile.waitForTimeout(300);
 check("holding a finger opens the sheet", (await mobile.locator(".ctx-sheet").count()) === 1);
