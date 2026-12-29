@@ -25,6 +25,7 @@ import {
 import {
 	FLIGHT_MS,
 	InFlight,
+	LATE_MS,
 	MAX_OWED,
 	MIN_FLIGHT_BYTES,
 	nextRecorded,
@@ -573,6 +574,38 @@ describe("video on its way to a viewer", () => {
 		const flight = steady(8_000_000, 10);
 		flight.answered();
 		expect(flight.room).toBeGreaterThan(MIN_FLIGHT_BYTES * 4);
+	});
+
+	test("normal play after a burst leaves the rate where the burst put it", () => {
+		// One camera's footage is a twentieth of what the link took in the burst. The reports
+		// stay prompt, so they say how little was sent, not how little the link carries. A step
+		// back that fetches video again starts with the room the burst earned.
+		const flight = steady(8_000_000, 10);
+		let sent = 8_000_000 * 3;
+		for (let now = 3010; now <= 6000; now += 10) {
+			flight.sent(4_000, now);
+			sent += 4_000;
+			if (now % 50 === 0) flight.got(sent - 4_000, 0, now);
+		}
+		expect(flight.room).toBeGreaterThan((8_000_000 * FLIGHT_MS) / 1000 - 100_000);
+	});
+
+	test("the rate comes down once video waits on the link", () => {
+		// The link drops to 500 KB a second while the server goes on sending as before. The
+		// reports now come long after the video they report was sent.
+		const flight = steady(8_000_000, 10);
+		let got = 8_000_000 * 3 - 80_000;
+		for (let now = 3010; now <= 4500; now += 10) {
+			flight.sent(80_000, now);
+			got += 5_000;
+			if (now % 50 === 0) flight.got(got, 0, now);
+		}
+		expect(flight.room).toBe(0);
+		// The answer to a seek empties the count. What is allowed next is by the slower rate.
+		flight.answered();
+		flight.got(0, 1, 4510);
+		expect(flight.room).toBeLessThan((500_000 * (FLIGHT_MS + LATE_MS)) / 1000);
+		expect(flight.room).toBeGreaterThanOrEqual(MIN_FLIGHT_BYTES);
 	});
 
 	test("video sent before the reports began does not pass for a short way round", () => {

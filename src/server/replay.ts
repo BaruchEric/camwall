@@ -67,6 +67,8 @@ export const MIN_FLIGHT_BYTES = 128 * 1024;
 export const FLIGHT_MS = 300;
 /** The viewer's rate is read from this long a run of its reports. */
 const RATE_WINDOW_MS = 500;
+/** A report that comes this much later than the quickest says video is waiting on the link. */
+export const LATE_MS = 100;
 /** The size of one pull's video is a running mean over about this many pulls. */
 const PER_PULL_SPAN = 32;
 const SPANS_REFRESH_MS = 10_000;
@@ -108,9 +110,12 @@ export class InFlight {
 	#reports = false;
 	/** Seeks answered so far. A report that counts fewer is from before the last. */
 	#seeks = 0;
-	/** Bytes a second the viewer has lately taken in. */
+	/**
+	 * Bytes a second the link has shown it carries. Video that arrives as fast as it is sent
+	 * says only how much the server sent, so a lower rate counts once video waits on the link.
+	 */
 	#rate = 0;
-	#marks: { at: number; got: number }[] = [];
+	#marks: { at: number; got: number; late: boolean }[] = [];
 	/** When video went out, as the count sent by then, kept until the viewer reports it. */
 	#log: { at: number; sent: number }[] = [];
 	/** Milliseconds. The quickest a report has come back for the video it reports. */
@@ -133,14 +138,22 @@ export class InFlight {
 		let reported = 0;
 		while (reported < log.length && (log[reported]?.sent ?? 0) < bytes) reported++;
 		const newest = log[reported];
-		if (newest && more) this.#least = Math.min(this.#least, now - newest.at);
+		let late = false;
+		if (newest && more) {
+			const trip = now - newest.at;
+			this.#least = Math.min(this.#least, trip);
+			late = trip - this.#least >= LATE_MS;
+		}
 		log.splice(0, newest?.sent === bytes ? reported + 1 : reported);
 		const marks = this.#marks;
-		marks.push({ at: now, got: bytes });
+		marks.push({ at: now, got: bytes, late });
 		while (marks.length > 2 && now - (marks[1]?.at ?? now) >= RATE_WINDOW_MS) marks.shift();
 		const first = marks[0];
 		if (first && now - first.at >= RATE_WINDOW_MS / 2) {
-			this.#rate = ((bytes - first.got) * 1000) / (now - first.at);
+			const rate = ((bytes - first.got) * 1000) / (now - first.at);
+			// After a stretch of normal play the next burst would else start from the rate of one
+			// camera's footage, and a step back past the fetched video waited longer for it.
+			if (rate > this.#rate || marks.some((mark) => mark.late)) this.#rate = rate;
 		}
 	}
 
@@ -229,6 +242,8 @@ export class ReplaySession {
 	#shut = 0;
 	/** Bytes of video one pull brings, as a running mean. Nothing until a pull is answered. */
 	#perPull = 0;
+	/** The next pull answered is the first since a move. */
+	#first = true;
 	/** Bytes sent to the viewer since the last answer to a pull. */
 	#pulled = 0;
 	/** The newest frame from any channel since the last move. */
@@ -390,6 +405,7 @@ export class ReplaySession {
 		this.#silent = 0;
 		this.#shut = 0;
 		this.#pulled = 0;
+		this.#first = true;
 		if (announce) this.#out.event({ type: "seeked", ms });
 		const queued = this.#queuedMove;
 		this.#queuedMove = null;
@@ -404,10 +420,15 @@ export class ReplaySession {
 			if (this.#moving) return;
 			this.#owed = Math.max(0, this.#owed - 1);
 			this.#clock = parseStatus(message.body).ms;
-			this.#perPull =
-				this.#perPull > 0
-					? this.#perPull + (this.#pulled - this.#perPull) / PER_PULL_SPAN
-					: this.#pulled;
+			// The first pull after a move brings a key frame for every camera at once. Counted in,
+			// it made a pull look many times its size, and a wall just opened filled one pull at a time.
+			if (this.#first) this.#first = false;
+			else {
+				this.#perPull =
+					this.#perPull > 0
+						? this.#perPull + (this.#pulled - this.#perPull) / PER_PULL_SPAN
+						: this.#pulled;
+			}
 			this.#pulled = 0;
 			return;
 		}
