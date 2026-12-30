@@ -36,6 +36,9 @@ const FEW_KEYS_RATE = 64_000;
 const FEW_KEYS_MS = 4800;
 const DAYS_BACK = 3;
 const HOUR_MINUTES = 60;
+const HOUR_FRAMES = 3600 * 15;
+/** A recording that starts as an hour begins has lost at least this many pictures. */
+const HOUR_GAP_FRAMES = 8;
 const NAL_SPS = 7;
 
 export type FakeFrame = { data: Buffer; key: boolean };
@@ -59,9 +62,21 @@ export type FakeOptions = {
 	muteAfter?: number;
 	/**
 	 * Each channel's key frames fall at moments of their own, as the real recorder's do, which
-	 * makes a wall's video an even flow. Off, every channel's fall on the whole second.
+	 * makes a wall's video an even flow, and after a seek each channel starts on its own. False
+	 * puts every channel's on the whole second.
 	 */
 	stagger?: boolean;
+	/**
+	 * Every other fetch, which is a seek and the pulls after it, stamps its pictures a millisecond
+	 * later. So the same picture comes back with another time from one fetch to the next, never
+	 * within one. False stamps them the same each time.
+	 */
+	jitter?: boolean;
+	/**
+	 * Recordings break off as each hour begins. Half a second to a second and a half is missing,
+	 * and a channel starts again on a key frame. False records straight through.
+	 */
+	hourGap?: boolean;
 };
 
 /**
@@ -110,8 +125,29 @@ export function isRecorded(channel: number, minuteOfDay: number): boolean {
 }
 
 /** Channel 32 has every minute marked but only its last 15 seconds, like a motion recording. */
+const MOTION_CHANNEL = 32;
 const hasFrame = (channel: number, ms: number) =>
-	isRecorded(channel, Math.floor(ms / 60_000)) && (channel !== 32 || ms % 60_000 >= 45_000);
+	isRecorded(channel, Math.floor(ms / 60_000)) &&
+	(channel !== MOTION_CHANNEL || ms % 60_000 >= 45_000);
+
+/**
+ * How many pictures a channel's key frames sit before the whole second. Staggered, each channel
+ * has a place of its own, except the two whose recordings begin on a whole second part way
+ * through an hour, which have to begin on a key frame.
+ */
+export function keyOffset(channel: number, stagger: boolean): number {
+	if (!stagger || channel === MOVING_CHANNEL || channel === MOTION_CHANNEL) return 0;
+	return (channel * STAGGER_FRAMES) % KEY_EVERY;
+}
+
+/**
+ * How many pictures into an hour a channel's recording starts again: on its first key frame
+ * after the pictures every channel loses there.
+ */
+export function hourRestart(offset: number): number {
+	const short = (HOUR_GAP_FRAMES + offset) % KEY_EVERY;
+	return HOUR_GAP_FRAMES + ((KEY_EVERY - short) % KEY_EVERY);
+}
 
 function minuteMasks(hour: number): Buffer {
 	const table = Buffer.alloc(512);
@@ -160,14 +196,24 @@ class Session {
 	#answerEvery: number;
 	#muteAfter: number;
 	#stagger: boolean;
+	#jitter: boolean;
+	#hourGap: boolean;
 	#pulls = 0;
 	#reader = new MessageReader();
 	/** Messages not looked at yet, while a pull takes its time. */
 	#waiting: Message[] = [];
 	#working = false;
 	#busyUntil = 0;
-	/** Pictures before this moment come thinned. */
-	#thinUntil = 0;
+	/** The last picture at or before the moment of the last seek, counted from midnight. */
+	#seekIndex = 0;
+	#seekMs = 0;
+	/** The last seek thins each channel's pictures up to its next key frame. */
+	#thinning = false;
+	/** Milliseconds added to every stamp of this fetch: none, one, none, and so on. */
+	#late = 0;
+	#fetches = 0;
+	/** A seek came since the last pull, so the next pull begins a fetch. */
+	#moved = false;
 	#clock = 0;
 	#nextFrame = 0;
 	/** Every channel in the last mask, played on one clock the way the real recorder does. */
@@ -183,7 +229,9 @@ class Session {
 			thin = true,
 			answerEvery = 1,
 			muteAfter = Number.POSITIVE_INFINITY,
-			stagger = false,
+			stagger = true,
+			jitter = true,
+			hourGap = true,
 		} = options;
 		this.#socket = socket;
 		this.#clips = clips;
@@ -192,6 +240,8 @@ class Session {
 		this.#answerEvery = answerEvery;
 		this.#muteAfter = muteAfter;
 		this.#stagger = stagger;
+		this.#jitter = jitter;
+		this.#hourGap = hourGap;
 		socket.on("data", (chunk) => {
 			for (const message of this.#reader.push(Buffer.from(chunk))) {
 				if (this.#pullMs > 0) this.#waiting.push(message);
@@ -290,9 +340,14 @@ class Session {
 		if (flags === Control.seek) {
 			this.#lastKey.clear();
 			this.#clock = body.readUInt32BE(8);
-			const key = this.#clock - (this.#clock % 1000);
-			this.#nextFrame = key;
-			this.#thinUntil = this.#thin && this.#clock > key ? key + 1000 : 0;
+			this.#seekMs = this.#clock;
+			let index = Math.floor(this.#clock / FRAME_MS);
+			if (Math.round((index + 1) * FRAME_MS) <= this.#clock) index++;
+			this.#seekIndex = index;
+			// The channel whose key frame is furthest back has it this many pictures before.
+			this.#nextFrame = Math.max(0, index - (KEY_EVERY - 1)) * FRAME_MS;
+			this.#thinning = this.#thin;
+			this.#moved = true;
 		}
 		this.#send(REPLAY, Code.control, body.subarray(0, 28));
 	}
@@ -308,14 +363,25 @@ class Session {
 	}
 
 	/**
-	 * The picture a channel has at this moment. The real recorder's video comes in layers, so its
-	 * thinned pictures decode without the ones left out. These clips have no layers, so a thinned
-	 * picture here is its key frame again, which decodes on its own.
+	 * The picture a channel sends for this moment, if any. After a seek a channel starts on the
+	 * key frame before the moment asked for, and sends one picture in four up to its next key
+	 * frame. The real recorder's video comes in layers, so its thinned pictures decode without
+	 * the ones left out. These clips have no layers, so a thinned picture here is its key frame
+	 * again, which decodes on its own.
 	 */
-	#frame(channel: number, ms: number, index: number, thinned: boolean): FakeFrame | undefined {
-		if (channel === MOVING_CHANNEL) return movingFrame(this.#clips.moving, ms, index);
+	#frame(channel: number, ms: number, index: number): FakeFrame | undefined {
+		if (!hasFrame(channel, ms)) return undefined;
+		const moving = channel === MOVING_CHANNEL;
+		const offset = keyOffset(channel, this.#stagger);
+		if (this.#hourGap && index % HOUR_FRAMES < hourRestart(offset)) return undefined;
+		const start = this.#seekIndex - ((this.#seekIndex + offset) % KEY_EVERY);
+		if (index < start) return undefined;
+		const thinned =
+			this.#thinning && index < start + KEY_EVERY && this.#seekMs > Math.round(start * FRAME_MS);
+		if (thinned && (index - start) % THIN_EVERY !== 0) return undefined;
+		if (moving) return movingFrame(this.#clips.moving, ms, index);
 		const clips = this.#clips[this.#quality];
-		const at = this.#stagger ? index + channel * STAGGER_FRAMES : index;
+		const at = index + offset;
 		const into = at % KEY_EVERY;
 		const frame = clips[(thinned ? at - into : at) % clips.length];
 		return frame && thinned && into > 0 ? { data: frame.data, key: false } : frame;
@@ -328,20 +394,20 @@ class Session {
 			const cost = this.#pullMs * Math.max(1, this.#channels.length);
 			this.#busyUntil = Math.max(this.#busyUntil, performance.now()) + cost;
 		}
+		if (this.#moved) {
+			this.#moved = false;
+			this.#late = this.#jitter ? this.#fetches % 2 : 0;
+			this.#fetches++;
+		}
 		this.#clock += (PULL_MS * this.#rate) / NORMAL_RATE;
 		while (this.#channels.length > 0 && this.#nextFrame <= this.#clock) {
 			const ms = Math.round(this.#nextFrame);
 			const index = Math.round(ms / FRAME_MS);
-			const thinned = ms < this.#thinUntil;
-			if (thinned && (index % KEY_EVERY) % THIN_EVERY !== 0) {
-				this.#nextFrame += FRAME_MS;
-				continue;
-			}
 			for (const channel of this.#channels) {
-				const frame = this.#frame(channel, ms, index, thinned);
-				if (!frame || !hasFrame(channel, ms) || !this.#sends(channel, frame, ms)) continue;
+				const frame = this.#frame(channel, ms, index);
+				if (!frame || !this.#sends(channel, frame, ms)) continue;
 				const head = Buffer.alloc(16);
-				head.writeUInt32BE(ms, 0);
+				head.writeUInt32BE(ms + this.#late, 0);
 				head.writeUInt16BE(this.#quality === "main" ? 1280 : 640, 4);
 				head.writeUInt16BE(this.#quality === "main" ? 720 : 352, 6);
 				head[8] = frame.key ? 1 : 0;

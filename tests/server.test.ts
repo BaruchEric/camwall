@@ -376,7 +376,7 @@ describe("recorders", () => {
 	async function watchWall(onOpen: (socket: WebSocket) => void) {
 		const days = await (await fetch(`${base}/api/replay/days?cameras=yard`)).json();
 		const cameras = Array.from({ length: 8 }, () => "yard").join(",");
-		const query = `cameras=${cameras}&quality=main&day=${days.days.at(-1)}&ms=3600000`;
+		const query = `cameras=${cameras}&quality=main&day=${days.days.at(-1)}&ms=3660000`;
 		const socket = new WebSocket(`${base.replace("http", "ws")}/ws/replay?${query}`);
 		socket.binaryType = "arraybuffer";
 		const viewer = { socket, bytes: 0 };

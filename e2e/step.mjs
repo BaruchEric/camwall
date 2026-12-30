@@ -166,7 +166,8 @@ for (let i = 0; i < 60 && (await time()) < 39_600; i++) across = await press("."
 const landed = await time();
 check(
 	"a step forward crosses a gap to the first picture after it",
-	landed >= 39_600 && landed < 39_600.01 && across > 2990,
+	// The recording that starts at 11:00 has lost about its first second.
+	landed >= 39_600 && landed < 39_602 && across > 2990,
 	`${ms(across)} in the last step, to ${landed.toFixed(3)} s`,
 );
 const over = await press(",");
@@ -221,7 +222,7 @@ for (let i = 0; i < 60 && Math.abs(stuck) > 0.0015; i++) stuck = await press(","
 const top = await time();
 check(
 	"a step back stops at the first picture of a recording",
-	top >= 39_600 && top < 39_600.01 && (await paused()) && (await note()) === 0,
+	top >= 39_600 && top < 39_602 && (await paused()) && (await note()) === 0,
 	`at ${top.toFixed(3)} s`,
 );
 await page.evaluate(() => {
@@ -241,8 +242,25 @@ check(
 const off = await press(".");
 check("a step forward still leaves it", one(off), ms(off));
 
+// Playing through an hour's first second, which no camera has, costs no wait.
+await open("gate", "09:59:57");
+const hourFrom = Date.now();
+await page
+	.waitForFunction(
+		() => document.querySelector(".replay-picture video").currentTime > 36_003,
+		undefined,
+		{ timeout: 12_000 },
+	)
+	.catch(() => undefined);
+const hourTook = (Date.now() - hourFrom) / 1000;
+check(
+	"playback runs on across the second missing at each hour",
+	(await time()) > 36_003 && hourTook < 7.5 && (await note()) === 0,
+	`to ${(await time()).toFixed(2)} s in ${hourTook.toFixed(1)} s`,
+);
+
 // Slow motion, from the chip and from the keys.
-await open("gate", "10:00:00");
+await open("gate", "10:01:00");
 await press(".");
 await page.locator('.replay-bar [aria-label^="Playback speed"]').click();
 await page.locator(".replay-rates .chip", { hasText: "½x" }).click();
@@ -462,6 +480,28 @@ check(
 		wallBack[0].time < fetchedFrom &&
 		Math.abs(wallMoved - wallSteps / 15) < 0.01,
 	`${wallSteps} steps, ${ms(wallMoved)} back, ${wallBack.length} tiles`,
+);
+
+// Each camera of a wall comes back at a moment of its own after an hour begins.
+await page.goto(`${base}/?view=all&replay=&at=${day}T12:59:57`);
+await page.waitForSelector(".replay-wall");
+const wallHourFrom = Date.now();
+await page
+	.waitForFunction(
+		() =>
+			[...document.querySelectorAll(".replay-tile video")].filter(
+				(video) => video.readyState >= 3 && !video.paused && video.currentTime > 46_803,
+			).length >= 11,
+		undefined,
+		{ timeout: 20_000 },
+	)
+	.catch(() => undefined);
+const wallHourTook = (Date.now() - wallHourFrom) / 1000;
+const wallHour = (await tiles()).filter((tile) => !tile.paused && tile.time > 46_803);
+check(
+	"a wall plays on across an hour, every tile of it",
+	wallHour.length >= 11 && wallHourTook < 12,
+	`${wallHour.length} tiles past 13:00:03 in ${wallHourTook.toFixed(1)} s`,
 );
 
 // A real install sits behind a proxy and a link that carry less than the server can send. The

@@ -125,6 +125,9 @@ async function keyFrame(
 			}
 			const frame = parseVideo(message);
 			if (!frame?.key || frame.channel !== target.channels[0]) return;
+			// A recorder that was just moved starts on the key frame before the moment, which is
+			// the slot before this one's, or the end of an older recording.
+			if (frame.ms < from) return;
 			found(frame.ms < to ? frame : null);
 		};
 

@@ -63,7 +63,8 @@ check(
 );
 await page.screenshot({ path: join(out, "stills.png") });
 
-await page.locator('[aria-label="Look closer from 14:00:00"]').click();
+// A recording loses about its first second as each hour begins, so the still is from 14:00:01.
+await page.locator('[aria-label^="Look closer from 14:00:0"]').click();
 await all();
 check("picking one looks closer", (await title()).includes("14:00 to 15:00"), await title());
 await page.locator(".still button.still-picture").nth(3).click();

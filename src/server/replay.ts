@@ -73,6 +73,11 @@ export const LATE_MS = 100;
 const PER_PULL_SPAN = 32;
 const SPANS_REFRESH_MS = 10_000;
 export const FALLBACK_FRAME_MS = 67;
+/**
+ * A recorder can stamp the same picture a millisecond apart from one fetch to the next. A
+ * picture that starts within this of one already sent is that one again.
+ */
+export const STAMP_SLACK_MS = 8;
 /** Longer than any frame gap within one recording, so this marks a jump. */
 export const MAX_FRAME_MS = 1000;
 
@@ -231,6 +236,8 @@ export class ReplaySession {
 	#stopped = false;
 	#rate = 1;
 	#playhead: number;
+	/** Where the recorder was last sent. After a jump over a gap this is ahead of the viewer. */
+	#movedTo: number;
 	#clock: number;
 	#lastClock = -1;
 	#stuck = 0;
@@ -259,6 +266,7 @@ export class ReplaySession {
 		this.#request = request;
 		this.#out = out;
 		this.#playhead = request.ms;
+		this.#movedTo = request.ms;
 		this.#clock = request.ms;
 		this.#channels = new Map(
 			request.channels.map(({ channel, tracks }) => [channel, freshChannel(tracks)]),
@@ -388,6 +396,7 @@ export class ReplaySession {
 		this.#ended = false;
 		this.#stuck = -MOVE_GRACE_PULLS;
 		this.#clock = ms;
+		this.#movedTo = ms;
 		this.#lastFrameMs = null;
 		if (announce) this.#playhead = ms;
 		try {
@@ -441,7 +450,7 @@ export class ReplaySession {
 		this.#lastFrameMs = Math.max(this.#lastFrameMs ?? 0, frame.ms);
 		this.#stuck = Math.min(this.#stuck, 0);
 		if (channel.resumeAfter !== null) {
-			if (frame.ms <= channel.resumeAfter) return;
+			if (frame.ms <= channel.resumeAfter + STAMP_SLACK_MS) return;
 			channel.resumeAfter = null;
 		}
 		if (channel.settling) {
@@ -527,7 +536,11 @@ export class ReplaySession {
 			this.#finish();
 			return;
 		}
-		const ahead = this.#lastFrameMs === null ? 0 : this.#lastFrameMs - this.#playhead;
+		// A viewer follows a jump over a gap only once it has video from the far side. Measured
+		// from where it still is, the first picture there looked like an hour's lead, the asking
+		// stopped, and that picture waited for a next one that never came.
+		const from = Math.max(this.#playhead, this.#movedTo);
+		const ahead = this.#lastFrameMs === null ? 0 : this.#lastFrameMs - from;
 		// Slow motion keeps the whole lead. A decoder holds its newest pictures back until more
 		// arrive, and a shorter lead would leave it waiting on them.
 		if (ahead >= LEAD_MS * Math.max(1, this.#rate)) return;

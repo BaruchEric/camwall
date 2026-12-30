@@ -49,7 +49,7 @@ const flags = page.locator(".replay-bookmark");
 const toast = page.locator(".toast");
 
 // One camera, held still so the moment is known.
-await open("gate", "10:00:00");
+await open("gate", "10:00:30");
 await page.keyboard.press(" ");
 const held = await time();
 check("no bookmark shows on a day without one", (await flags.count()) === 0);
@@ -63,7 +63,7 @@ check(
 );
 check(
 	"which names the camera and the moment",
-	(await page.locator(".bookmarks-here").textContent()).startsWith("Gate at 10:00:0"),
+	(await page.locator(".bookmarks-here").textContent()).startsWith("Gate at 10:00:"),
 	await page.locator(".bookmarks-here").textContent(),
 );
 check("and says there are none yet", (await panel.textContent()).includes("No bookmarks yet"));
@@ -197,10 +197,13 @@ check(
 );
 await page.keyboard.press("Enter");
 await toast.filter({ hasText: "Bookmarked" }).waitFor();
-check(
-	"and a bookmark needs no note",
-	(await kept()).some((item) => item.note === ""),
-);
+// The toast of the bookmark before can still be up, so the save itself is waited for.
+let bare = false;
+for (let i = 0; i < 25 && !bare; i++) {
+	bare = (await kept()).some((item) => item.note === "");
+	if (!bare) await page.waitForTimeout(200);
+}
+check("and a bookmark needs no note", bare);
 await button.click();
 await rows.filter({ hasText: "Gate" }).locator(".bookmark-go").click();
 await page.locator(".replay-picture").waitFor();

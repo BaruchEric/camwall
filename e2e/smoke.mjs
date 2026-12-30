@@ -791,7 +791,14 @@ check("the phone layout has no sideways scroll", !overflow);
 	const stampDay = `${yesterday.getFullYear()}-${pad(yesterday.getMonth() + 1)}-${pad(yesterday.getDate())}`;
 	await replay.goto(`${base}/?view=all&replay=gate&at=${stampDay}T10:05:00`);
 	await replay.waitForSelector(".replay-picture");
-	await replay.waitForTimeout(800);
+	// A recorder starts on the key frame before the moment asked for, up to a second early.
+	await replay
+		.waitForFunction(
+			() => document.querySelector(".replay-stamp")?.textContent.includes("10:05"),
+			undefined,
+			{ timeout: 5000 },
+		)
+		.catch(() => undefined);
 	const linkedStamp = await replay.locator(".replay-stamp").textContent();
 	check(
 		"a link opens one camera at its moment",

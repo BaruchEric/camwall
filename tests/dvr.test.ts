@@ -9,7 +9,7 @@ import {
 	readSpans,
 	testRecorder,
 } from "@/server/dvr/client";
-import { framesOf, startFakeRecorder } from "@/server/dvr/fake";
+import { framesOf, hourRestart, keyOffset, startFakeRecorder } from "@/server/dvr/fake";
 import {
 	encode,
 	loginAccepted,
@@ -251,14 +251,14 @@ describe("against a fake recorder", () => {
 
 	test("it stops pulling once the viewer has enough, and resumes when the playhead moves", async () => {
 		const { sent, out } = collect();
-		const session = new ReplaySession(request(1, 3_600_000), out);
+		const session = new ReplaySession(request(1, 3_630_000), out);
 		await session.start();
 		await until(() => sent.length > 80);
 		await Bun.sleep(150);
 		const held = sent.length;
 		await Bun.sleep(150);
 		expect(sent.length).toBe(held);
-		session.handle({ type: "at", ms: 3_660_000 });
+		session.handle({ type: "at", ms: 3_690_000 });
 		await until(() => sent.length > held);
 		session.stop();
 	});
@@ -302,7 +302,33 @@ describe("against a fake recorder", () => {
 		// The recorder made 15 pictures a second up to 0:10:00, so the last starts 67 ms before.
 		const before = starts().filter((start) => start < 3_600_000);
 		expect(before.at(-1)).toBe(599_933);
-		expect(before).toHaveLength(30);
+		// The key frame before 0:09:58, one picture in four up to the next, and all 23 from there.
+		expect(before[0]).toBe(597_467);
+		expect(before).toHaveLength(27);
+	});
+
+	test("a viewer still before a gap is sent the six seconds after it", async () => {
+		// Unstaggered, the channel's first picture of the hour comes on the last of a tick's
+		// pulls, with nothing after it to say how long it lasts.
+		const plain = await startFakeRecorder(clips, 0, { stagger: false });
+		const { port } = plain.address() as AddressInfo;
+		const { sent, out } = collect();
+		const session = new ReplaySession(
+			{ ...request(2, 598_000), address: { ...address, port } },
+			out,
+		);
+		try {
+			await session.start();
+			session.handle({ type: "at", ms: 600_000 });
+			const starts = () => sent.flatMap((data) => fragmentStart(data) ?? []);
+			await until(() => starts().some((start) => start >= 3_606_000));
+			expect(starts().find((start) => start >= 3_600_000)).toBe(3_601_001);
+			await Bun.sleep(150);
+			expect(starts().at(-1)).toBeLessThan(3_607_000);
+		} finally {
+			session.stop();
+			plain.close();
+		}
 	});
 
 	test("several channels play on one clock, each on its own track", async () => {
@@ -316,7 +342,7 @@ describe("against a fake recorder", () => {
 				],
 				quality: "sub",
 				day: today(),
-				ms: 3_600_000,
+				ms: 3_660_000,
 			},
 			out,
 		);
@@ -335,13 +361,15 @@ describe("against a fake recorder", () => {
 		};
 		const firstOn = (track: number) =>
 			sent.map(decodeTime).find((time, i) => tracks[i] === track && time !== null);
-		expect(firstOn(0)).toBe(firstOn(1));
-		expect(firstOn(1)).toBe(firstOn(2));
+		// Each channel starts on its own key frame, the last one at or before the moment asked for.
+		expect(firstOn(0)).toBe(3_659_733);
+		expect(firstOn(1)).toBe(3_659_200);
+		expect(firstOn(2)).toBe(firstOn(1));
 	});
 
 	test("cameras change without a new connection, and the ones kept never restart", async () => {
 		const { events, sent, tracks, out } = collect();
-		const session = new ReplaySession(request(1, 3_600_000), out);
+		const session = new ReplaySession(request(1, 3_660_000), out);
 		await session.start();
 		await until(() => sent.length > 20);
 		const decodeTime = (data: Uint8Array) => {
@@ -359,30 +387,84 @@ describe("against a fake recorder", () => {
 				{ channel: 1, tracks: [0] },
 				{ channel: 3, tracks: [1] },
 			],
-			3_601_000,
+			3_661_000,
 		);
-		session.handle({ type: "at", ms: 3_601_000 });
+		session.handle({ type: "at", ms: 3_661_000 });
 		await until(() => timesOf(1).length > 10 && timesOf(0).length > before + 10);
 		session.stop();
 		expect(events.filter((e) => e === "mse 0")).toHaveLength(1);
 		expect(events).toContain("mse 1");
+		// The recorder stamps the second fetch a millisecond later, and a picture the viewer has
+		// must not go out again under its new time.
 		const kept = timesOf(0);
-		expect(kept.every((time, i) => i === 0 || time > (kept[i - 1] ?? 0))).toBe(true);
+		expect(kept.every((time, i) => i === 0 || time - (kept[i - 1] ?? 0) > 60)).toBe(true);
+		// The camera that joins starts on its key frame before the playhead.
 		const joined = timesOf(1)[0] ?? 0;
-		expect(joined).toBeGreaterThanOrEqual(3_601_000);
-		expect(joined).toBeLessThan(3_603_000);
+		expect(joined).toBeGreaterThan(3_660_000);
+		expect(joined).toBeLessThanOrEqual(3_661_001);
 	});
 
 	test("a seek between key frames gets one picture in four up to the next key frame", async () => {
 		const { sent, out } = collect();
-		const session = new ReplaySession(request(1, 3_600_400), out);
+		const session = new ReplaySession(request(1, 3_660_400), out);
 		await session.start();
 		await until(() => sent.length > 12);
 		session.stop();
 		const starts = sent.flatMap((data) => fragmentStart(data) ?? []);
+		// Channel 1 has a key frame 267 ms before each whole second.
 		expect(starts.slice(0, 7)).toEqual([
-			3_600_000, 3_600_267, 3_600_533, 3_600_800, 3_601_000, 3_601_067, 3_601_133,
+			3_659_733, 3_660_000, 3_660_267, 3_660_533, 3_660_733, 3_660_800, 3_660_867,
 		]);
+	});
+
+	test("the same picture comes back a millisecond later on the next fetch", async () => {
+		const { events, sent, out } = collect();
+		const session = new ReplaySession(request(1, 3_660_000), out);
+		await session.start();
+		await until(() => sent.length > 12);
+		const first = sent.flatMap((data) => fragmentStart(data) ?? []);
+		sent.length = 0;
+		session.handle({ type: "seek", ms: 3_660_000 });
+		await until(() => events.includes("seeked") && sent.length > 12);
+		session.stop();
+		const second = sent.flatMap((data) => fragmentStart(data) ?? []);
+		expect(first.slice(0, 3)).toEqual([3_659_733, 3_660_000, 3_660_267]);
+		expect(second.slice(0, 3)).toEqual([3_659_734, 3_660_001, 3_660_268]);
+	});
+
+	test("about a second of footage is missing as each hour begins", async () => {
+		const { events, sent, out } = collect();
+		const session = new ReplaySession(request(1, 3_599_000), out);
+		await session.start();
+		session.handle({ type: "at", ms: 3_600_000 });
+		const starts = () => sent.flatMap((data) => fragmentStart(data) ?? []);
+		await until(() => starts().some((start) => start >= 3_602_000));
+		session.stop();
+		const before = starts().filter((start) => start < 3_600_000);
+		const after = starts().filter((start) => start >= 3_600_000);
+		// Channel 1 comes back on its first key frame 8 pictures or more into the hour.
+		expect(before.at(-1)).toBe(3_599_933);
+		expect(after[0]).toBe(3_600_733);
+		expect(after[1]).toBe(3_600_800);
+		// Under two seconds of nothing is a break in one recording, not the end of it.
+		expect(events).not.toContain("end");
+		expect(events.filter((event) => event.startsWith("mse"))).toHaveLength(1);
+	});
+
+	test("each channel's recording starts again on one of its own key frames", () => {
+		expect(hourRestart(0)).toBe(15);
+		for (let channel = 1; channel <= 32; channel++) {
+			const offset = keyOffset(channel, true);
+			const restart = hourRestart(offset);
+			expect((restart + offset) % 15).toBe(0);
+			expect(restart).toBeGreaterThanOrEqual(8);
+			expect(restart).toBeLessThan(23);
+			expect(keyOffset(channel, false)).toBe(0);
+		}
+		// The two channels whose recordings begin part way through an hour begin on a key frame.
+		expect(keyOffset(12, true)).toBe(0);
+		expect(keyOffset(32, true)).toBe(0);
+		expect(new Set([1, 2, 3, 4].map((channel) => keyOffset(channel, true))).size).toBe(4);
 	});
 
 	test("a seek waits behind few pulls on a recorder that has fallen behind", async () => {
@@ -413,7 +495,7 @@ describe("against a fake recorder", () => {
 		// Two milliseconds a pull for each of eight cameras is about as fast as the footage ran,
 		// a twelfth of what a session would ask, so 48 pulls stay owed: 0.8 s of footage, and
 		// 570 KB of it in HD, on its way whatever the viewer's room.
-		const slow = await startFakeRecorder(clips, 0, { pullMs: 2, stagger: true });
+		const slow = await startFakeRecorder(clips, 0, { pullMs: 2 });
 		const { port } = slow.address() as AddressInfo;
 		const most = 200_000;
 		let sent = 0;
@@ -432,7 +514,7 @@ describe("against a fake recorder", () => {
 				channels: [1, 3, 4, 5, 6, 7, 8, 9].map((channel, track) => ({ channel, tracks: [track] })),
 				quality: "main",
 				day: today(),
-				ms: 3_600_000,
+				ms: 3_660_000,
 			},
 			out,
 		);
@@ -459,7 +541,7 @@ describe("against a fake recorder", () => {
 		const { port } = lossy.address() as AddressInfo;
 		const { events, sent, out } = collect();
 		const session = new ReplaySession(
-			{ ...request(1, 3_600_000), address: { ...address, port } },
+			{ ...request(1, 3_660_000), address: { ...address, port } },
 			out,
 		);
 		try {
