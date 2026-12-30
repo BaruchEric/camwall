@@ -304,23 +304,51 @@ export class ReplaySession {
 
 	/**
 	 * Plays these channels from now on, without a new connection. Channels it already plays keep
-	 * going, and new ones start at `playhead`, which is where the viewer is.
+	 * going. New ones start at `playhead`, which is where the viewer is, and for that the recorder
+	 * goes back there and reads the others again, which the viewer waits out on the video it
+	 * holds. With `ahead` the recorder stays where it is: a new channel starts on its next key
+	 * frame, seconds ahead of the viewer, and the others never wait. It stays too when channels
+	 * only leave.
 	 */
-	setChannels(channels: readonly ReplayChannel[], playhead: number): void {
-		const next = new Map<number, ChannelState>();
-		for (const { channel, tracks } of channels) {
+	setChannels(channels: readonly ReplayChannel[], playhead: number, ahead = false): void {
+		const kept = ({ channel, tracks }: ReplayChannel) => {
 			const old = this.#channels.get(channel);
-			if (old?.started && sameTracks(old.tracks, tracks)) {
-				next.set(channel, { ...old, held: null, settling: false, resumeAfter: old.sent });
-			} else {
-				next.set(channel, freshChannel(tracks));
-			}
+			return old && sameTracks(old.tracks, tracks) ? old : null;
+		};
+		const stays =
+			this.#target !== null && !this.#moving && (ahead || channels.every((entry) => kept(entry)));
+		const next = new Map<number, ChannelState>();
+		for (const entry of channels) {
+			const old = kept(entry);
+			if (!old?.started) next.set(entry.channel, old && stays ? old : freshChannel(entry.tracks));
+			// Should the recorder send a picture again all the same, the viewer does not get it twice.
+			else if (stays) next.set(entry.channel, { ...old, resumeAfter: old.held?.ms ?? old.sent });
+			else next.set(entry.channel, { ...old, held: null, settling: false, resumeAfter: old.sent });
 		}
+		const before = this.#channels.size;
 		this.#channels = next;
 		if (this.#target) this.#target = { ...this.#target, channels: [...next.keys()] };
 		this.#playhead = playhead;
 		void this.#refreshSpans();
-		this.#move(playhead, false, true);
+		if (!stays) {
+			this.#move(playhead, false, true);
+			return;
+		}
+		// Fewer channels bring less with each pull, and the mean would take a second to show it.
+		if (before > 0) this.#perPull *= Math.min(1, next.size / before);
+		void this.#view();
+	}
+
+	/** Tells the recorder which channels to send from here on, and leaves its clock alone. */
+	async #view(): Promise<void> {
+		const connection = this.#connection;
+		const target = this.#target;
+		if (!connection || !target) return;
+		try {
+			await viewChannels(connection, target, Math.round(this.#clock));
+		} catch (error) {
+			this.#fail(error);
+		}
 	}
 
 	handle(command: PlayCommand): void {
@@ -620,13 +648,16 @@ export class ReplayMux {
 		for (const session of this.#sessions.values()) session.handle(command);
 	}
 
-	/** The viewer's cameras changed. Recorders it still uses carry on, and others join or leave. */
-	retarget(parts: readonly RecorderPart[]): void {
+	/**
+	 * The viewer's cameras changed. Recorders it still uses carry on, and others join or leave.
+	 * `ahead` lets new cameras start late, so the ones that stay are not read again.
+	 */
+	retarget(parts: readonly RecorderPart[], ahead = false): void {
 		const wanted = new Map(parts.map((part) => [partKey(part.address), part]));
 		for (const [key, session] of this.#sessions) {
 			const part = wanted.get(key);
 			if (part) {
-				session.setChannels(part.channels, this.#playhead);
+				session.setChannels(part.channels, this.#playhead, ahead);
 				wanted.delete(key);
 				continue;
 			}

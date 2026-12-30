@@ -304,7 +304,8 @@ const TrackId = z.number().int().min(0).max(MAX_TRACK_ID);
 
 /**
  * All a viewer may say about a replay. `at` is where its playhead is. `tracks` is every camera
- * it now shows: those it already had keep playing, and the rest start at the playhead.
+ * it now shows: those it already had keep playing, and the rest start at the playhead. With
+ * `ahead` the rest start a few seconds after it instead, and the ones it had are not read again.
  */
 export const ReplayCommand = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("seek"), ms: DayMs }),
@@ -321,6 +322,7 @@ export const ReplayCommand = z.discriminatedUnion("type", [
 	z.object({
 		type: z.literal("tracks"),
 		tracks: z.array(z.object({ track: TrackId, camera: CameraId })).max(MAX_REPLAY_TRACKS),
+		ahead: z.boolean().optional(),
 	}),
 ]);
 export type ReplayCommand = z.infer<typeof ReplayCommand>;

@@ -205,9 +205,10 @@ export class ReplayPlayer {
 
 	/**
 	 * Shows these pictures from now on. False when the socket has given out all its track
-	 * numbers, and only a new one can take more.
+	 * numbers, and only a new one can take more. With `ahead` the new ones may start a few
+	 * seconds late, and the ones that stay play on without the recorder reading them again.
 	 */
-	setEntries(entries: readonly ReplayEntry[]): boolean {
+	setEntries(entries: readonly ReplayEntry[], ahead = false): boolean {
 		const wanted = new Map(entries.map((entry) => [entry.key, entry]));
 		let changed = false;
 		for (const [id, track] of this.#tracks) {
@@ -226,7 +227,7 @@ export class ReplayPlayer {
 		}
 		if (changed) {
 			this.#moves++;
-			this.#announce();
+			this.#announce(ahead);
 			this.#report();
 		}
 		return true;
@@ -238,11 +239,11 @@ export class ReplayPlayer {
 	}
 
 	/** Tells the server the cameras now on screen, if it does not know them yet. */
-	#announce(): void {
+	#announce(ahead = false): void {
 		const { tracks, text } = this.#trackList();
 		if (text === this.#announced || this.#socket?.readyState !== WebSocket.OPEN) return;
 		this.#announced = text;
-		this.#say({ type: "tracks", tracks });
+		this.#say(ahead ? { type: "tracks", tracks, ahead } : { type: "tracks", tracks });
 	}
 
 	stop(): void {

@@ -404,6 +404,87 @@ describe("against a fake recorder", () => {
 		expect(joined).toBeLessThanOrEqual(3_661_001);
 	});
 
+	/** The times of the pictures a track was sent, in the order they went out. */
+	const timesOn = (
+		track: number,
+		{ sent, tracks }: Pick<ReturnType<typeof collect>, "sent" | "tracks">,
+	) => sent.flatMap((data, i) => (tracks[i] === track ? (fragmentStart(data) ?? []) : []));
+
+	/**
+	 * Every picture a recorder makes from `from` up to the last of `times`, stamped as in its first
+	 * fetch. A second fetch stamps them a millisecond later, so times that match these also show
+	 * that the recorder was never moved.
+	 */
+	const everyPicture = (from: number, times: readonly number[]) => {
+		const all: number[] = [];
+		for (let i = Math.round((from * 15) / 1000); ; i++) {
+			const ms = Math.round((i * 1000) / 15);
+			if (ms > (times.at(-1) ?? 0)) return all;
+			all.push(ms);
+		}
+	};
+
+	/** After the thin pictures of the first second, each channel sends all of its own. */
+	const WHOLE_FROM = 3_661_000;
+
+	test("cameras that only leave cost the ones that stay no picture and no wait", async () => {
+		const { events, sent, tracks, out } = collect();
+		const both = [
+			{ channel: 1, tracks: [0] },
+			{ channel: 3, tracks: [1] },
+		];
+		const session = new ReplaySession({ ...request(1, 3_660_000), channels: both }, out);
+		const times = (track: number) => timesOn(track, { sent, tracks });
+		await session.start();
+		await until(() => (times(0).at(-1) ?? 0) > 3_662_000 && times(1).length > 0);
+		const before = times(0).length;
+		const left = times(1).length;
+		session.setChannels(both.slice(0, 1), 3_661_000);
+		session.handle({ type: "at", ms: 3_664_000 });
+		await until(() => (times(0).at(-1) ?? 0) > 3_669_000);
+		session.stop();
+		const stayed = times(0).filter((time) => time >= WHOLE_FROM);
+		expect(times(0).length).toBeGreaterThan(before);
+		expect(stayed).toEqual(everyPicture(WHOLE_FROM, stayed));
+		expect(times(1)).toHaveLength(left);
+		expect(events.toSorted()).toEqual(["mse 0", "mse 1"]);
+	});
+
+	test("a camera that joins ahead starts on a key frame, and the ones kept never wait", async () => {
+		const { events, sent, tracks, out } = collect();
+		const session = new ReplaySession(request(1, 3_660_000), out);
+		const times = (track: number) => timesOn(track, { sent, tracks });
+		await session.start();
+		await until(() => (times(0).at(-1) ?? 0) > 3_662_000);
+		const newest = times(0).at(-1) ?? 0;
+		const at = sent.length;
+		session.setChannels(
+			[
+				{ channel: 1, tracks: [0] },
+				{ channel: 3, tracks: [1] },
+			],
+			3_661_000,
+			true,
+		);
+		session.handle({ type: "at", ms: 3_664_000 });
+		await until(() => (times(0).at(-1) ?? 0) > 3_669_000 && times(1).length > 10);
+		session.stop();
+		const kept = times(0).filter((time) => time >= WHOLE_FROM);
+		expect(kept).toEqual(everyPicture(WHOLE_FROM, kept));
+		// The codec is said once for each, then the new track gets its init segment and pictures.
+		expect(events).toEqual(["mse 0", "mse 1"]);
+		const joined = sent
+			.filter((_, i) => i >= at && tracks[i] === 1)
+			.map((data) => Buffer.from(data));
+		expect(joined[0]?.toString("latin1", 4, 8)).toBe("ftyp");
+		const first = joined[1] ?? Buffer.alloc(0);
+		// The flags of a fragment's one picture come 24 bytes after the name of the box they are in.
+		expect(first.readUInt32BE(first.indexOf("trun", 0, "latin1") + 24)).toBe(0x02000000);
+		const start = times(1)[0] ?? 0;
+		expect(start).toBeGreaterThan(newest);
+		expect(times(1)).toEqual(everyPicture(start, times(1)));
+	});
+
 	test("a seek between key frames gets one picture in four up to the next key frame", async () => {
 		const { sent, out } = collect();
 		const session = new ReplaySession(request(1, 3_660_400), out);

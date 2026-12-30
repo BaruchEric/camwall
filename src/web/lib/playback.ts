@@ -59,6 +59,7 @@ export function usePlayback({
 	at,
 	video,
 	onPace,
+	ahead = false,
 }: {
 	/** The cameras the days and the timeline cover. Empty means nothing here can play back. */
 	scope: readonly CameraId[];
@@ -72,6 +73,8 @@ export function usePlayback({
 	video: (key: number) => HTMLVideoElement | null;
 	/** How the video keeps up, five times a second, for a wall that sheds tiles on a slow link. */
 	onPace?: (pace: Pace) => void;
+	/** The tracks that join now may start a few seconds late, so the others play on untouched. */
+	ahead?: boolean;
 }): Playback {
 	const scopeKey = scope.join(",");
 	const tracksKey = tracks.map(({ key, camera }) => `${key}:${camera}`).join(",");
@@ -100,6 +103,8 @@ export function usePlayback({
 
 	const paceNow = useRef(onPace);
 	paceNow.current = onPace;
+	const aheadNow = useRef(ahead);
+	aheadNow.current = ahead;
 	const dayNow = useRef(day);
 	dayNow.current = day;
 	const rateNow = useRef(rate);
@@ -193,7 +198,7 @@ export function usePlayback({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `tracksKey` is what changed
 	useEffect(() => {
 		const current = player.current;
-		if (!current || current.setEntries(entries())) return;
+		if (!current || current.setEntries(entries(), aheadNow.current)) return;
 		// The socket has given out all its track numbers. A new one starts at the same moment.
 		setStart(positionNow.current);
 		setAttempt((value) => value + 1);

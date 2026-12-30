@@ -45,6 +45,20 @@ const NEXT_CHOICE: Record<QualityChoice, QualityChoice> = {
 };
 /** Scrolling on a phone changes what is on screen. This long still, and playback follows. */
 const SETTLE_MS = 300;
+/** A tile let back in on a slow link shows its picture within this long, if it has one there. */
+const LATE_MS = 15_000;
+
+/** The tiles that play, and what they were chosen from. */
+type Cast = {
+	key: string;
+	/** The tiles that would play and the one selected. The rest of the key is the link's doing. */
+	page: string;
+	playing: readonly number[];
+	/** Only the link changed who plays, so the tiles that join may start a few seconds late. */
+	ahead: boolean;
+	/** Tiles that joined so and have not shown a picture yet. */
+	late: readonly number[];
+};
 
 type TileNote = string | null;
 
@@ -230,25 +244,39 @@ export function ReplayWall({
 		small: false,
 	});
 	const [moving] = useState(() => new Moving());
-	const [cast, setCast] = useState<{ key: string; playing: readonly number[] }>({
+	const [cast, setCast] = useState<Cast>({
 		key: "",
+		page: "",
 		playing: [],
+		ahead: false,
+		late: [],
 	});
-	const castKey = `${wantedIndexes.join(",")}|${shed.limit ?? ""}|${wall.selected ?? ""}`;
-	let castNow = cast.playing;
+	const page = `${wantedIndexes.join(",")}|${wall.selected ?? ""}`;
+	const castKey = `${page}|${shed.limit ?? ""}`;
+	let castNow = cast;
 	if (cast.key !== castKey) {
 		const now = performance.now();
 		const standing = {
 			moved: (index: number) => moving.moved(index),
 			played: (index: number) => moving.played(index),
 		};
-		castNow = tilesToPlay(cast.playing, wantedIndexes, shed.limit, wall.selected, standing, now);
-		setCast({ key: castKey, playing: castNow });
+		const next = tilesToPlay(cast.playing, wantedIndexes, shed.limit, wall.selected, standing, now);
+		// Nobody asked for the tiles the link lets back in, so they can start a few seconds late.
+		// That spares the others a wait while the recorder reads them again.
+		const ahead = cast.page === page;
+		const was = new Set(cast.playing);
+		const on = new Set(next);
+		const late = ahead
+			? [...cast.late.filter((index) => on.has(index)), ...next.filter((index) => !was.has(index))]
+			: [];
+		castNow = { key: castKey, page, playing: next, ahead, late };
+		setCast(castNow);
 	}
+	const castPlays = castNow.playing;
 	const playing = useMemo(() => {
-		const on = new Set(castNow);
+		const on = new Set(castPlays);
 		return wanted.filter((tile) => on.has(tile.index));
-	}, [wanted, castNow]);
+	}, [wanted, castPlays]);
 	const tracks = useMemo(
 		() =>
 			playing.flatMap((tile) => (tile.camera ? [{ key: tile.index, camera: tile.camera }] : [])),
@@ -290,19 +318,50 @@ export function ReplayWall({
 	);
 
 	const video = useCallback((key: number) => elements.current.get(key) ?? null, []);
-	const playback = usePlayback({ scope, tracks, restart: "", quality, at, video, onPace });
+	const playback = usePlayback({
+		scope,
+		tracks,
+		restart: "",
+		quality,
+		at,
+		video,
+		onPace,
+		ahead: castNow.ahead,
+	});
 	const { day, position, now, paused, rate, seek, toggle, setRate, covered, state } = playback;
 	const { stepFrame } = playback;
 
 	// While some tiles wait, the ones that play are watched for movement, which decides who
 	// waits next. A wall with room for all of them is not watched at all.
-	const castPlaying = useRef(castNow);
-	castPlaying.current = castNow;
+	const castPlaying = useRef(castPlays);
+	castPlaying.current = castPlays;
 	const watched = shed.limit !== null && !paused;
 	useEffect(() => {
 		if (!watched) return;
 		return watchMoving(moving, () => castPlaying.current, video);
 	}, [watched, moving, video]);
+
+	// A tile that joined late looks like one that waits, until its picture plays.
+	const lateKey = castNow.late.join(",");
+	const lateIndexes = useMemo(
+		() => new Set(lateKey === "" ? [] : lateKey.split(",").map(Number)),
+		[lateKey],
+	);
+	const notLate = useCallback((gone: (index: number) => boolean) => {
+		setCast((now) => {
+			const late = now.late.filter((index) => !gone(index));
+			return late.length === now.late.length ? now : { ...now, late };
+		});
+	}, []);
+	useEffect(() => {
+		if (lateKey !== "") notLate((index) => covered.get(index) === true);
+	}, [lateKey, covered, notLate]);
+	useEffect(() => {
+		if (lateKey === "") return;
+		// One with nothing recorded there says so in the end.
+		const timer = setTimeout(() => notLate(() => true), LATE_MS);
+		return () => clearTimeout(timer);
+	}, [lateKey, notLate]);
 
 	const selectedSlot = wall.selected === null ? null : (wall.slots[wall.selected] ?? null);
 	const selectedCamera = selectedSlot ? (cameras.get(selectedSlot) ?? null) : null;
@@ -381,6 +440,7 @@ export function ReplayWall({
 		}
 		const here = covered.get(index);
 		if (here) return null;
+		if (lateIndexes.has(index)) return "Waiting on a slow connection";
 		return waiting || here === undefined ? "Fetching video" : "Nothing recorded at this moment";
 	};
 	const anyRecorded = placed.some((tile) => tile.camera && cameras.get(tile.camera)?.hasReplay);
@@ -413,7 +473,7 @@ export function ReplayWall({
 										camera={camera}
 										note={noteFor(tile.index, camera)}
 										dim={covered.get(tile.index) === false}
-										held={waitingIndexes.has(tile.index)}
+										held={waitingIndexes.has(tile.index) || lateIndexes.has(tile.index)}
 										selected={wall.selected === tile.index}
 										register={register}
 										onScreen={onScreen}

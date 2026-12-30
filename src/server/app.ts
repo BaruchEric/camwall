@@ -686,7 +686,7 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 		}
 		// The viewer scrolled or paged: these cameras now, the same moment, one connection.
 		const sources = replayParts(store.config, command.data.tracks);
-		if (sources) data.session?.retarget(toParts(sources));
+		if (sources) data.session?.retarget(toParts(sources), command.data.ahead === true);
 	}
 
 	const websocket: WebSocketHandler<SocketData> = {

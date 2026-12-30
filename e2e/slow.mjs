@@ -56,6 +56,7 @@ const yesterday = new Date(Date.now() - 86_400_000);
 const day = `${yesterday.getFullYear()}-${pad(yesterday.getMonth() + 1)}-${pad(yesterday.getDate())}`;
 
 const NOTE = "Waiting on a slow connection";
+const NOTHING = "Nothing recorded at this moment";
 const tilesOf = (page) =>
 	page.evaluate(() =>
 		[...document.querySelectorAll(".replay-tile")].map((tile) => {
@@ -82,6 +83,40 @@ async function until(page, test, seconds) {
 	}
 	return null;
 }
+/** Samples every tile four times a second in the page, until the function it returns is called. */
+async function watch(page) {
+	await page.evaluate(() => {
+		const samples = [];
+		const take = () =>
+			samples.push({
+				at: performance.now(),
+				tiles: [...document.querySelectorAll(".replay-tile")].map((tile) => ({
+					index: Number(tile.dataset.tile),
+					held: tile.hasAttribute("data-held"),
+					note: tile.querySelector(".picture-note")?.textContent ?? "",
+					time: tile.querySelector("video")?.currentTime ?? 0,
+				})),
+			});
+		take();
+		window.watched = { samples, timer: setInterval(take, 250) };
+	});
+	return () =>
+		page.evaluate(() => {
+			clearInterval(window.watched.timer);
+			return window.watched.samples;
+		});
+}
+/** The longest a tile's video stood still, in seconds, from one sample that moved to the next. */
+function longestStill(samples, index) {
+	let longest = 0;
+	let moved = samples[0].at;
+	for (let i = 1; i < samples.length; i++) {
+		longest = Math.max(longest, samples[i].at - moved);
+		if (tileAt(samples[i].tiles, index).time > tileAt(samples[i - 1].tiles, index).time)
+			moved = samples[i].at;
+	}
+	return longest / 1000;
+}
 const chip = (page) => page.locator('[title="Picture quality"]').textContent();
 
 const browser = safari ? await webkit.launch() : await chromium.launch({ channel: "chrome" });
@@ -103,6 +138,7 @@ check(
 	`${playing(fast).length} of ${fast.length} play`,
 );
 
+const stopDropWatch = await watch(page);
 link.perTick = 2000;
 const shedAfter = await until(page, (tiles) => held(tiles).length > 0, 60);
 await page.waitForTimeout(1000);
@@ -125,6 +161,20 @@ check(
 		.join(", ")}`,
 );
 await page.screenshot({ path: join(out, "slow-wall.png") });
+
+// They go before the wall runs out of video, and the recorder does not read the rest again.
+await page.waitForTimeout(3000);
+const drop = await stopDropWatch();
+const stayed = drop
+	.at(-1)
+	.tiles.filter((tile) => !tile.held && tileAt(fast, tile.index).playing)
+	.map((tile) => ({ index: tile.index, still: longestStill(drop, tile.index) }));
+const stillest = stayed.toSorted((a, b) => b.still - a.still)[0];
+check(
+	"the tiles that stay never stand still while the others drop",
+	shedAfter !== null && stayed.length >= 2 && stillest.still < 1.5,
+	`${stayed.length} tiles, longest ${stillest?.still.toFixed(2)} s, tile ${(stillest?.index ?? -1) + 1}`,
+);
 
 // The ones left get the whole link. Their lead fills, and they play at full speed.
 await page.waitForTimeout(8000);
@@ -158,21 +208,53 @@ check(
 await page.locator(`.replay-tile[data-tile="${pick.index}"] .picture`).click();
 
 // With the link back, they return a few at a time, each lot once the last has shown it fits.
-link.perTick = Number.POSITIVE_INFINITY;
 const backFrom = held(await tilesOf(page)).length;
+const stopBackWatch = await watch(page);
+const linkBack = Date.now();
+link.perTick = Number.POSITIVE_INFINITY;
 const someAfter = await until(page, (tiles) => held(tiles).length < backFrom, 120);
 check(
 	"tiles come back once the link carries more",
 	someAfter !== null,
 	`after ${someAfter?.toFixed(0)} s`,
 );
-const allAfter = await until(page, (tiles) => held(tiles).length === 0, 150);
+const allAfter = await until(
+	page,
+	(tiles) => held(tiles).length === 0 && playing(tiles).length >= 11,
+	150,
+);
+const backSeconds = (Date.now() - linkBack) / 1000;
+const returning = await stopBackWatch();
 await page.waitForTimeout(3000);
 const back = await tilesOf(page);
 check(
 	"and in the end every tile plays again",
 	allAfter !== null && playing(back).length >= 11,
-	`${playing(back).length} of ${back.length} play, ${((someAfter ?? 0) + (allAfter ?? 0)).toFixed(0)} s after the link came back`,
+	`${playing(back).length} of ${back.length} play`,
+);
+check(
+	"every tile plays again within 60 s of the link coming back",
+	allAfter !== null && backSeconds <= 60,
+	`${allAfter === null ? "not after" : "after"} ${backSeconds.toFixed(1)} s`,
+);
+// A tile let back in starts a few seconds late, and until then it looks like one that waits.
+const emptyBefore = new Set(fast.filter((tile) => tile.note === NOTHING).map((tile) => tile.index));
+const saidNothing = new Set(
+	returning.flatMap(({ tiles }) =>
+		tiles
+			.filter((tile) => tile.note === NOTHING && !emptyBefore.has(tile.index))
+			.map((tile) => tile.index + 1),
+	),
+);
+const notesSeen = new Set(
+	returning.flatMap(({ tiles }) => tiles.map((tile) => tile.note).filter((note) => note !== "")),
+);
+check(
+	"a tile that comes back says it is waiting until it plays",
+	notesSeen.has(NOTE) && saidNothing.size === 0,
+	`${returning.length} samples, notes seen: ${[...notesSeen].join(" | ")}${
+		saidNothing.size > 0 ? `, on tiles ${[...saidNothing].join(", ")}` : ""
+	}`,
 );
 link.server.close();
 

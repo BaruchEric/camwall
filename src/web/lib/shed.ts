@@ -31,10 +31,18 @@ export type PaceWall = {
 
 /** Seconds of video ahead of the playhead, at the speed it plays. Under this it is about to stop. */
 const SHORT_S = 1;
-/** A wall that ran short this long ago, and has not filled its lead since, is judged by its speed. */
+/** A wall that starts out short, after a seek or on a new stream, has this long to fill its lead. */
 const SHORT_MS = 6000;
 /** Seconds ahead that say the video keeps up. The server sends six and then waits. */
 const FULL_S = 4;
+/** A lead that has been full this long belongs to a wall that keeps up. If it falls, the link slowed. */
+const KEPT_MS = 5000;
+/** Such a fall is judged by the speed video arrived at over this long. */
+const FALLING_MS = 2500;
+/** Pictures go while the lead still has this many seconds to run, so the rest never stop. */
+const RUNWAY_S = 3;
+/** No video at all for this long is a break in the link, and says nothing of its speed. */
+const BREAK_MS = 600;
 /** Video that arrives this many times faster than it plays is filling the lead, if slowly. */
 const FILLING = 1.03;
 /** The share of what arrived that the pictures kept may need, so the lead can grow again. */
@@ -42,13 +50,14 @@ const ROOM = 0.9;
 /** One reading can be wrong, so a wall never loses more than this share of its pictures at once. */
 const LEAST_SPEED = 0.25;
 /**
- * Pictures come back after the lead has held this long, a quarter as many again each time. The
- * ones let in are those that waited longest, so each try is also a look at what they show.
+ * Pictures come back after the lead has held this long. The first try lets in a quarter as many
+ * again, and each try that holds doubles the share of the next. The ones let in are those that
+ * waited longest, so each try is also a look at what they show.
  */
-const WAIT_MS = 20_000;
+const WAIT_MS = 10_000;
 const STEP = 0.25;
-/** After a try that failed the wait doubles, up to this. */
-const MAX_WAIT_MS = 60_000;
+/** After a try that failed the wait before the next doubles, up to this. */
+const MAX_WAIT_MS = 40_000;
 /**
  * Pictures let back in that the link cannot carry run the lead down. Once it has been under
  * this many seconds for a second they go again, before the wall stops for them.
@@ -59,6 +68,11 @@ const SAGGED_MS = 1000;
 const SAG_S = 0.5;
 /** Readings further apart than this are from a tab that slept, and measure nothing. */
 const STALE_MS = 2000;
+/** A change of pictures that was asked for here shows in the readings within this long. */
+const OWN_MS = 2000;
+
+/** Where the video stood when a stretch of readings began. */
+type Run = { at: number; end: number; bytes: number };
 
 export class Shedder {
 	/** The most pictures that may play. Null is all of them. */
@@ -66,16 +80,28 @@ export class Shedder {
 	/** Auto plays the small stream, whatever the size of the tiles. */
 	small = false;
 	/** Since when the wall has been short of video, and what it held then. */
-	#short: { at: number; end: number; bytes: number } | null = null;
+	#short: Run | null = null;
+	/** Since when the lead of a wall that kept up has been falling. */
+	#falling: Run | null = null;
 	/** Since when the lead has been full, and how long it was then. */
 	#full: { at: number; left: number } | null = null;
+	/** Since when the lead has been full without a break. */
+	#fullSince: number | null = null;
+	/** The lead was full for a while, and no seek or new camera has emptied it since. */
+	#kept = false;
 	/** Since when the lead of pictures on trial has been low. */
 	#sagged: number | null = null;
+	/** When `limit` last changed. Tiles that go or come by it leave the lead of the rest alone. */
+	#own = Number.NEGATIVE_INFINITY;
 	#tracks = 0;
 	#rate = 1;
 	#moves = 0;
 	#last = 0;
+	#bytes = 0;
+	/** When video last arrived. */
+	#arrived = 0;
 	#wait = WAIT_MS;
+	#step = STEP;
 	/** How many played before the last were let in, until the link has shown it carries them. */
 	#before: number | null = null;
 	/** A count of pictures that proved too many. The next try stops one short of it. */
@@ -85,59 +111,115 @@ export class Shedder {
 	take(pace: Pace, now: number, wall: PaceWall): boolean {
 		const slept = now - this.#last > STALE_MS;
 		this.#last = now;
+		if (pace.bytes !== this.#bytes) {
+			this.#bytes = pace.bytes;
+			this.#arrived = now;
+		}
 		const same =
 			pace.tracks === this.#tracks && pace.rate === this.#rate && pace.moves === this.#moves;
 		if (slept || !same || !pace.running || pace.tracks === 0) {
 			// Cameras that just joined have no video yet, and a seek empties every picture. Neither
-			// says anything about the link.
+			// says anything about the link. Pictures let go or let in from here are another matter:
+			// the rest keep their lead, so a wall that kept up before is still one that did.
+			const own = pace.running && pace.rate === this.#rate && now - this.#own < OWN_MS;
+			if (slept || !own) this.#kept = false;
+			if (!same) this.#own = Number.NEGATIVE_INFINITY;
 			this.#tracks = pace.tracks;
 			this.#rate = pace.rate;
 			this.#moves = pace.moves;
 			this.#short = null;
+			this.#falling = null;
 			this.#full = null;
+			this.#fullSince = null;
 			this.#sagged = null;
 			return false;
 		}
 		const left = pace.lead / pace.rate;
 		if (left < FULL_S) {
 			this.#full = null;
+			this.#fullSince = null;
 			// A wall that ran short stays so until its lead is full again. One that stops to wait
 			// for video holds a second or two of it each time it starts, and is no better off.
 			if (left < SHORT_S || this.#short) return this.#whileShort(pace, now, wall);
-			if (this.#before !== null && left < SAGGED_S) return this.#whileSagged(pace, now);
-			this.#sagged = null;
-			return false;
+			if (this.#before !== null) {
+				this.#falling = null;
+				if (left < SAGGED_S) return this.#whileSagged(pace, now);
+				this.#sagged = null;
+				return false;
+			}
+			return this.#kept ? this.#whileFalling(pace, now, wall, left) : false;
 		}
 		this.#short = null;
+		this.#falling = null;
 		this.#sagged = null;
+		this.#fullSince ??= now;
+		if (now - this.#fullSince >= KEPT_MS) this.#kept = true;
 		this.#full ??= { at: now, left };
 		const full = this.#full;
-		if (now - full.at < this.#wait) return false;
+		// Pictures on trial show in one wait whether the link carries them. After a try that
+		// failed, the next one waits longer.
+		const wait = this.#before === null ? this.#wait : WAIT_MS;
+		if (now - full.at < wait) return false;
+		const sank = full.left - left;
+		// Half as far down may be a slow drain or only the lead's own ups and downs. A second
+		// wait tells them apart.
+		if (sank > SAG_S / 2 && sank <= SAG_S && now - full.at < 2 * wait) return false;
 		this.#full = { at: now, left };
 		// Still full, but less so than a wait ago: more plays than arrives. No more are let in.
-		if (left < full.left - SAG_S) return false;
+		if (sank > SAG_S) return false;
 		// The lead held for a whole wait, so the link carries what plays now.
 		if (this.#before !== null) {
 			this.#before = null;
 			this.#wait = WAIT_MS;
+			this.#step *= 2;
 		}
 		if (this.#top !== null && pace.tracks >= this.#top) this.#top = null;
 		if (this.limit === null || this.limit >= wall.wanted) return false;
-		return this.#raise(this.limit, wall);
+		return this.#raise(this.limit, wall, now);
+	}
+
+	#speed(run: Run, pace: Pace, now: number): number {
+		return ((pace.end - run.end) * 1000) / ((now - run.at) * pace.rate);
 	}
 
 	#whileShort(pace: Pace, now: number, wall: PaceWall): boolean {
 		this.#full = null;
 		this.#sagged = null;
-		this.#short ??= { at: now, end: pace.end, bytes: pace.bytes };
+		this.#short ??= this.#falling ?? { at: now, end: pace.end, bytes: pace.bytes };
+		this.#falling = null;
 		const run = this.#short;
-		if (now - run.at < SHORT_MS) return false;
+		// A wall that kept up until now has no lead to fill, only a link that got slower.
+		if (now - run.at < (this.#kept ? FALLING_MS : SHORT_MS)) return false;
 		this.#short = null;
-		const seconds = (now - run.at) / 1000;
-		const speed = (pace.end - run.end) / (seconds * pace.rate);
+		const speed = this.#speed(run, pace, now);
 		// No video at all is a recorder with no more to send, or a link that has gone, and fewer
 		// pictures help neither. Video that fills the lead needs no help.
 		if (pace.bytes === run.bytes || speed >= FILLING) return false;
+		return this.#fewer(pace, speed, wall, now);
+	}
+
+	/** The lead of a wall that kept up is going down. It loses pictures before it runs out. */
+	#whileFalling(pace: Pace, now: number, wall: PaceWall, left: number): boolean {
+		if (now - this.#arrived > BREAK_MS) {
+			this.#falling = null;
+			return false;
+		}
+		this.#falling ??= { at: now, end: pace.end, bytes: pace.bytes };
+		const run = this.#falling;
+		if (now - run.at < FALLING_MS) return false;
+		const speed = this.#speed(run, pace, now);
+		if (speed >= 1) {
+			this.#falling = null;
+			return false;
+		}
+		// With seconds in hand, a few more readings cost nothing.
+		if (left > RUNWAY_S * (1 - speed)) return false;
+		this.#falling = null;
+		return this.#fewer(pace, speed, wall, now);
+	}
+
+	/** Video arrives at `speed` times the rate it plays at, so that share of the pictures stays. */
+	#fewer(pace: Pace, speed: number, wall: PaceWall, now: number): boolean {
 		if (wall.big) {
 			this.small = true;
 			return true;
@@ -147,7 +229,9 @@ export class Shedder {
 		this.#failed(pace.tracks);
 		const before = this.limit;
 		this.limit = Math.max(1, Math.min(pace.tracks - 1, Math.floor(pace.tracks * share)));
-		return this.limit !== before;
+		if (this.limit === before) return false;
+		this.#own = now;
+		return true;
 	}
 
 	#whileSagged(pace: Pace, now: number): boolean {
@@ -158,6 +242,7 @@ export class Shedder {
 		this.#failed(pace.tracks);
 		if (back === null || back === this.limit) return false;
 		this.limit = back;
+		this.#own = now;
 		return true;
 	}
 
@@ -165,15 +250,17 @@ export class Shedder {
 	#failed(tracks: number): void {
 		if (this.#before !== null) this.#wait = Math.min(this.#wait * 2, MAX_WAIT_MS);
 		this.#before = null;
+		this.#step = STEP;
 		this.#top = tracks;
 	}
 
-	#raise(from: number, wall: PaceWall): boolean {
-		let next = from + Math.max(1, Math.round(from * STEP));
+	#raise(from: number, wall: PaceWall, now: number): boolean {
+		let next = from + Math.max(1, Math.round(from * this.#step));
 		const top = this.#top;
 		if (top !== null && next >= top) next = Math.max(from + 1, top - 1);
 		this.#before = from;
 		this.limit = next >= wall.wanted ? null : next;
+		this.#own = now;
 		return true;
 	}
 }
