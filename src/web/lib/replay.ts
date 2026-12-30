@@ -17,6 +17,7 @@ import {
 	trimPoint,
 } from "@/web/lib/frames";
 import { mediaSource } from "@/web/lib/player";
+import type { Pace } from "@/web/lib/shed";
 import { noteClose } from "@/web/lib/signedout";
 import { clampDay, covers, nextRange } from "@/web/lib/timeline";
 
@@ -30,6 +31,8 @@ type Listener = {
 	onTime: (ms: number) => void;
 	/** Which pictures, by key, hold footage at the playhead, each time that changes. */
 	onCover?: (covered: ReadonlyMap<number, boolean>) => void;
+	/** How the video keeps up with the playhead, at every watch. */
+	onPace?: (pace: Pace) => void;
 };
 
 type Range = [number, number];
@@ -49,6 +52,14 @@ const DRIFT = 0.3;
 const HELD_DRIFT = 0.005;
 /** How often a held track is sent again to a picture it did not go to. */
 const HELD_TRIES = 3;
+/**
+ * Watches a playing leader may stand on one picture, with video ahead of it, before it is sent
+ * on. About two tries in three start it, so it gets several at one spot before it is left alone.
+ */
+const STUCK_WATCHES = 2;
+const STUCK_TRIES = 8;
+/** Seconds it is sent on by. Far less than a picture lasts, so the same one shows. */
+const NUDGE = 0.001;
 /**
  * A step that needs video the browser doesn't hold asks for it from this far before, so the
  * picture wanted comes with every picture around it. The server sends six seconds from there.
@@ -85,6 +96,13 @@ function bufferedRanges(buffer: SourceBuffer | null): Range[] {
 	const ranges: Range[] = [];
 	for (let i = 0; i < buffered.length; i++) ranges.push([buffered.start(i), buffered.end(i)]);
 	return ranges;
+}
+
+/** Seconds of video held from `time` on, whatever gaps lie between. */
+function ahead(ranges: readonly Range[], time: number): number {
+	let seconds = 0;
+	for (const [start, end] of ranges) if (end > time) seconds += end - Math.max(start, time);
+	return seconds;
 }
 
 function replayUrl(cameras: readonly string[], quality: Quality, day: string, ms: number): string {
@@ -143,6 +161,12 @@ export class ReplayPlayer {
 	#ended = false;
 	#state: ReplayState | null = null;
 	#stalls = 0;
+	/** Where the leader stands still with video ahead of it, for how long, and how often sent on. */
+	#stuck: { time: number; watches: number; tries: number } | null = null;
+	/** Seeks, jumps over a gap and changes of cameras so far. Each empties or shifts the lead. */
+	#moves = 0;
+	/** Bytes of video received on this socket. */
+	#bytes = 0;
 	#covered = "";
 	/** The cameras the server last heard about, as `track:camera` pairs. */
 	#announced = "";
@@ -201,6 +225,7 @@ export class ReplayPlayer {
 			changed = true;
 		}
 		if (changed) {
+			this.#moves++;
 			this.#announce();
 			this.#report();
 		}
@@ -254,6 +279,7 @@ export class ReplayPlayer {
 		clearTimeout(this.#stepCheck);
 		this.#ended = false;
 		this.#landing = true;
+		this.#moves++;
 		this.#landAt = landAt;
 		this.#landAfter = after;
 		this.#solidFrom = clampDay(from) + STALLED_MARGIN * 1000;
@@ -484,6 +510,7 @@ export class ReplayPlayer {
 			}
 			// Every picture counts, wanted or not, less the byte that names its track.
 			this.#got += event.data.byteLength - 1;
+			this.#bytes += event.data.byteLength - 1;
 			this.#tell();
 			if (this.#discarding) return;
 			const data = new Uint8Array(event.data);
@@ -579,6 +606,7 @@ export class ReplayPlayer {
 					else if (!this.#landAfter) this.#floor = track.frames[0] ?? null;
 				}
 				this.#landing = false;
+				this.#moves++;
 				this.#master = track.id;
 				this.#time = at;
 				video.currentTime = at;
@@ -731,6 +759,7 @@ export class ReplayPlayer {
 		if (there[0]) this.#master = there[0].id;
 		for (const track of there) track.video.currentTime = time;
 		this.#time = time;
+		this.#moves++;
 		// The one that leads from here was parked while another led, and nothing else starts it.
 		if (!this.#paused && this.#state !== "ended") there[0]?.video.play().catch(() => undefined);
 		// Say where the jump landed now. Until the next watch the clock, and anything that
@@ -739,7 +768,10 @@ export class ReplayPlayer {
 	}
 
 	#watch(): void {
-		if (this.#landing) return;
+		if (this.#landing) {
+			this.#pace(false, 0, 0);
+			return;
+		}
 		const lead = this.#lead();
 		if (!lead) {
 			// Every camera with a picture left. The next to arrive sets the playhead.
@@ -758,7 +790,8 @@ export class ReplayPlayer {
 		// Held on one picture, the last of a stretch is as good as any. Playing, the playhead is
 		// about to run out of it, so the jump to the next stretch comes a little early.
 		const margin = stalled ? STALLED_MARGIN : this.#paused ? 0 : undefined;
-		if (!covers(bufferedRanges(buffer), time, margin)) {
+		const ranges = bufferedRanges(buffer);
+		if (!covers(ranges, time, margin)) {
 			// This camera has nothing here. Another that does takes the lead without a jump.
 			const other = [...this.#tracks.values()].find(
 				(track) =>
@@ -779,11 +812,14 @@ export class ReplayPlayer {
 			}
 		}
 		this.#align(time);
-		if (this.#paused || this.#state === "ended") return;
 		const end = Math.max(
 			0,
 			...[...this.#tracks.values()].flatMap((t) => bufferedRanges(t.buffer).map(([, e]) => e)),
 		);
+		if (this.#paused || this.#state === "ended") {
+			this.#pace(false, ahead(ranges, time), end);
+			return;
+		}
 		const leader = this.#lead()?.video ?? video;
 		if (this.#ended && time >= end - (margin ?? 0.15)) {
 			for (const track of this.#tracks.values()) track.video.pause();
@@ -792,11 +828,55 @@ export class ReplayPlayer {
 			const last = lead.frames.at(-1);
 			if (last !== undefined && last > time * 1000) this.#show((last + INTO_FRAME_MS) / 1000);
 			this.#set("ended");
-		} else if (leader.readyState >= 3 && !leader.paused) {
+			this.#pace(false, 0, end);
+			return;
+		}
+		if (leader.readyState >= 3 && !leader.paused) {
 			this.#stalls = 0;
 			this.#set("playing");
 		} else if (++this.#stalls >= STALL_WATCHES) {
 			this.#set("buffering");
 		}
+		this.#pace(!this.#ended, ahead(ranges, time), end);
+		if (leader === video)
+			this.#unstick(video, time, stalled && covers(ranges, time, STALLED_MARGIN));
+	}
+
+	#pace(running: boolean, lead: number, end: number): void {
+		this.#listener.onPace?.({
+			lead,
+			end,
+			bytes: this.#bytes,
+			running,
+			rate: this.#rate,
+			tracks: this.#tracks.size,
+			moves: this.#moves,
+		});
+	}
+
+	/**
+	 * Chrome can stop on the first picture after a jump over a gap, with seconds of video ahead
+	 * of it, and stay there for good. It did so with the demo recorder, when the jump came right
+	 * after the few pictures a recorder sends first. Sent a millisecond on, it plays more often
+	 * than not. `held` says the leader stands like that now.
+	 */
+	#unstick(video: HTMLVideoElement, time: number, held: boolean): void {
+		// On its way somewhere, it says nothing yet about the last try.
+		if (video.seeking) return;
+		const stuck = this.#stuck;
+		if (!held) {
+			this.#stuck = null;
+			return;
+		}
+		if (!stuck || Math.abs(time - stuck.time) > 0.05) {
+			this.#stuck = { time, watches: 1, tries: 0 };
+			return;
+		}
+		stuck.watches++;
+		if (stuck.tries >= STUCK_TRIES || stuck.watches < STUCK_WATCHES) return;
+		stuck.tries++;
+		stuck.watches = 0;
+		stuck.time = time + NUDGE;
+		video.currentTime = stuck.time;
 	}
 }

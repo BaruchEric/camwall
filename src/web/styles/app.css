@@ -1909,7 +1909,8 @@ label {
 }
 
 /* Nothing recorded on this camera right now, so its last picture is old. */
-.replay-tile[data-cover="none"] video {
+.replay-tile[data-cover="none"] video,
+.replay-tile[data-held] video {
 	opacity: 0.3;
 }
 

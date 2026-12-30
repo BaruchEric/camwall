@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CameraId, Quality, ReplayRate, Span } from "@/shared/schema";
 import { api } from "@/web/lib/api";
 import { type ReplayEntry, ReplayPlayer, type ReplayState } from "@/web/lib/replay";
+import type { Pace } from "@/web/lib/shed";
 import { clampDay, type Moment, openingMs } from "@/web/lib/timeline";
 
 export const STATE_NOTE: Record<ReplayState, string | null> = {
@@ -57,6 +58,7 @@ export function usePlayback({
 	quality,
 	at,
 	video,
+	onPace,
 }: {
 	/** The cameras the days and the timeline cover. Empty means nothing here can play back. */
 	scope: readonly CameraId[];
@@ -68,6 +70,8 @@ export function usePlayback({
 	/** Where to open, from a link or another view. Null opens just before the newest footage. */
 	at: Moment | null;
 	video: (key: number) => HTMLVideoElement | null;
+	/** How the video keeps up, five times a second, for a wall that sheds tiles on a slow link. */
+	onPace?: (pace: Pace) => void;
 }): Playback {
 	const scopeKey = scope.join(",");
 	const tracksKey = tracks.map(({ key, camera }) => `${key}:${camera}`).join(",");
@@ -94,6 +98,8 @@ export function usePlayback({
 		setCovered(new Map());
 	}
 
+	const paceNow = useRef(onPace);
+	paceNow.current = onPace;
 	const dayNow = useRef(day);
 	dayNow.current = day;
 	const rateNow = useRef(rate);
@@ -171,6 +177,7 @@ export function usePlayback({
 				},
 				onTime: setPosition,
 				onCover: setCovered,
+				onPace: (pace) => paceNow.current?.(pace),
 			},
 			rateNow.current,
 		);

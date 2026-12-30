@@ -30,7 +30,9 @@ import { type BookmarkTool, bookmarksOn } from "@/web/lib/bookmarks";
 import type { ClipTool } from "@/web/lib/clip";
 import { useMedia, useSize } from "@/web/lib/hooks";
 import type { FindWay } from "@/web/lib/menus";
+import { Moving, watchMoving } from "@/web/lib/moving";
 import { usePlayback } from "@/web/lib/playback";
+import { type Pace, Shedder, tilesToPlay } from "@/web/lib/shed";
 import { saveSnapshot } from "@/web/lib/snapshot";
 import type { Moment, ZoomHours } from "@/web/lib/timeline";
 import { menuId, type WallState } from "@/web/lib/wall";
@@ -51,6 +53,7 @@ function ReplayTile({
 	camera,
 	note,
 	dim,
+	held,
 	selected,
 	register,
 	onScreen,
@@ -63,6 +66,8 @@ function ReplayTile({
 	note: TileNote;
 	/** Nothing recorded here right now, so the last picture is old. */
 	dim: boolean;
+	/** It waits for room on a slow link, on its last picture. */
+	held: boolean;
 	selected: boolean;
 	register: (index: number, video: HTMLVideoElement | null) => void;
 	onScreen: (index: number, on: boolean) => void;
@@ -97,6 +102,7 @@ function ReplayTile({
 			className={classes.join(" ")}
 			data-tile={index}
 			data-cover={dim ? "none" : undefined}
+			data-held={held ? "" : undefined}
 			data-menu={menuId.replayTile(camera.id)}
 		>
 			{/* The picture is a pointer shortcut. The strip's buttons do the same from a keyboard. */}
@@ -204,8 +210,8 @@ export function ReplayWall({
 		else elements.current.delete(index);
 	}, []);
 
-	/** The tiles that play, in track order. A socket carries at most 32. */
-	const playing = useMemo(
+	/** The tiles that would play, in track order. A socket carries at most 32. */
+	const wanted = useMemo(
 		() =>
 			placed
 				.filter((tile) => {
@@ -215,6 +221,34 @@ export function ReplayWall({
 				.slice(0, MAX_REPLAY_TRACKS),
 		[placed, cameras, visible],
 	);
+	const wantedIndexes = useMemo(() => wanted.map((tile) => tile.index), [wanted]);
+
+	// On a link too slow for all of them, fewer play. The rest wait on their last picture.
+	const [shed, setShed] = useState({
+		shedder: new Shedder(),
+		limit: null as number | null,
+		small: false,
+	});
+	const [moving] = useState(() => new Moving());
+	const [cast, setCast] = useState<{ key: string; playing: readonly number[] }>({
+		key: "",
+		playing: [],
+	});
+	const castKey = `${wantedIndexes.join(",")}|${shed.limit ?? ""}|${wall.selected ?? ""}`;
+	let castNow = cast.playing;
+	if (cast.key !== castKey) {
+		const now = performance.now();
+		const standing = {
+			moved: (index: number) => moving.moved(index),
+			played: (index: number) => moving.played(index),
+		};
+		castNow = tilesToPlay(cast.playing, wantedIndexes, shed.limit, wall.selected, standing, now);
+		setCast({ key: castKey, playing: castNow });
+	}
+	const playing = useMemo(() => {
+		const on = new Set(castNow);
+		return wanted.filter((tile) => on.has(tile.index));
+	}, [wanted, castNow]);
 	const tracks = useMemo(
 		() =>
 			playing.flatMap((tile) => (tile.camera ? [{ key: tile.index, camera: tile.camera }] : [])),
@@ -230,18 +264,45 @@ export function ReplayWall({
 	}, [placed, cameras]);
 
 	// Like live, big tiles get the big stream. A recorder plays one quality at a time, so all of
-	// them have to be big enough, and few enough.
+	// them have to be big enough, and few enough. Tiles that wait for room still count.
 	const quality: Quality = useMemo(() => {
 		if (choice !== "auto") return choice;
+		if (shed.small) return "sub";
 		const scale = window.devicePixelRatio;
-		const big = playing.every((tile) => tile.width * scale >= MAIN_MIN_WIDTH);
-		return playing.length > 0 && playing.length <= MAIN_CAP && big ? "main" : "sub";
-	}, [choice, playing]);
+		const big = wanted.every((tile) => tile.width * scale >= MAIN_MIN_WIDTH);
+		return wanted.length > 0 && wanted.length <= MAIN_CAP && big ? "main" : "sub";
+	}, [choice, wanted, shed.small]);
+	/** Another choice of quality is another load on the link, so the count starts again. */
+	const choose = useCallback((next: QualityChoice) => {
+		setChoice(next);
+		setShed({ shedder: new Shedder(), limit: null, small: false });
+	}, []);
+
+	const paceWall = useRef({ wanted: 0, big: false });
+	paceWall.current = { wanted: wanted.length, big: choice === "auto" && quality === "main" };
+	const { shedder } = shed;
+	const onPace = useCallback(
+		(pace: Pace) => {
+			if (!shedder.take(pace, performance.now(), paceWall.current)) return;
+			setShed({ shedder, limit: shedder.limit, small: shedder.small });
+		},
+		[shedder],
+	);
 
 	const video = useCallback((key: number) => elements.current.get(key) ?? null, []);
-	const playback = usePlayback({ scope, tracks, restart: "", quality, at, video });
+	const playback = usePlayback({ scope, tracks, restart: "", quality, at, video, onPace });
 	const { day, position, now, paused, rate, seek, toggle, setRate, covered, state } = playback;
 	const { stepFrame } = playback;
+
+	// While some tiles wait, the ones that play are watched for movement, which decides who
+	// waits next. A wall with room for all of them is not watched at all.
+	const castPlaying = useRef(castNow);
+	castPlaying.current = castNow;
+	const watched = shed.limit !== null && !paused;
+	useEffect(() => {
+		if (!watched) return;
+		return watchMoving(moving, () => castPlaying.current, video);
+	}, [watched, moving, video]);
 
 	const selectedSlot = wall.selected === null ? null : (wall.slots[wall.selected] ?? null);
 	const selectedCamera = selectedSlot ? (cameras.get(selectedSlot) ?? null) : null;
@@ -269,13 +330,13 @@ export function ReplayWall({
 			toggle,
 			skip: (ms) => seek(position + ms),
 			setRate,
-			setQuality: setChoice,
+			setQuality: choose,
 			step: () => undefined,
 			frame: stepFrame,
 			find: () => undefined,
 			video: videoOf,
 		}),
-		[day, position, now, paused, rate, choice, toggle, seek, setRate, stepFrame, videoOf],
+		[day, position, now, paused, rate, choice, toggle, seek, setRate, stepFrame, videoOf, choose],
 	);
 
 	const openSelected = useCallback(() => {
@@ -304,10 +365,20 @@ export function ReplayWall({
 	});
 
 	const waiting = state === "opening" || state === "buffering";
+	/** Tiles that would play with a faster link. */
+	const waitingIndexes = useMemo(
+		() => new Set(wantedIndexes.filter((index) => !playingIndexes.has(index))),
+		[wantedIndexes, playingIndexes],
+	);
 	const noteFor = (index: number, camera: PublicCamera | null): TileNote => {
 		if (camera === null) return null;
 		if (!camera.hasReplay) return "No recorder linked";
-		if (!playingIndexes.has(index)) return visible.has(index) ? "Too many to play at once" : null;
+		if (!playingIndexes.has(index)) {
+			if (!visible.has(index)) return null;
+			return waitingIndexes.has(index)
+				? "Waiting on a slow connection"
+				: "Too many to play at once";
+		}
 		const here = covered.get(index);
 		if (here) return null;
 		return waiting || here === undefined ? "Fetching video" : "Nothing recorded at this moment";
@@ -342,6 +413,7 @@ export function ReplayWall({
 										camera={camera}
 										note={noteFor(tile.index, camera)}
 										dim={covered.get(tile.index) === false}
+										held={waitingIndexes.has(tile.index)}
 										selected={wall.selected === tile.index}
 										register={register}
 										onScreen={onScreen}
@@ -389,7 +461,7 @@ export function ReplayWall({
 				quality={
 					choice === "auto" ? `Auto ${quality === "main" ? "HD" : "SD"}` : CHOICE_TEXT[choice]
 				}
-				onQuality={() => setChoice(NEXT_CHOICE[choice])}
+				onQuality={() => choose(NEXT_CHOICE[choice])}
 				clock
 				onMark={mark}
 				onSnapshot={selectedCamera?.hasReplay ? snapshot : null}

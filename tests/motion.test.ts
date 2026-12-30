@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { AddressInfo, Server } from "node:net";
 import { join } from "node:path";
 import { MOVING_CHANNEL, startFakeRecorder } from "@/server/dvr/fake";
-import { changedCells, type Movement, readMotion } from "@/server/motion";
-import { MOTION_BYTES, MOTION_CELLS, MOTION_COLS, motionStep } from "@/shared/motion";
+import { type Movement, readMotion } from "@/server/motion";
+import { changedCells, MOTION_BYTES, MOTION_CELLS, MOTION_COLS, motionStep } from "@/shared/motion";
 import { pictureBox } from "@/web/components/Movement";
 import {
 	areaBetween,
