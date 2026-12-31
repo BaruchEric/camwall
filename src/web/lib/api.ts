@@ -3,7 +3,9 @@ import {
 	AppState,
 	type Bookmark,
 	BookmarkList,
+	CLIP_COUNT_HEADER,
 	CLIP_LENGTH_HEADER,
+	CLIP_SKIPPED_HEADER,
 	type ClipRequest,
 	type DiscoveredCamera,
 	type DiscoverRequest,
@@ -157,16 +159,20 @@ export const api = {
 		const query = new URLSearchParams({ cameras: cameras.join(","), day });
 		return (await call({ path: `/api/replay/spans?${query}`, schema: ReplaySpans })).spans;
 	},
-	/** One stretch of footage as an MP4, and how long it came out. */
+	/** One stretch of footage as an MP4, or a ZIP of MP4s when several cameras are asked for. */
 	replayClip: async (
 		clip: ClipRequest,
 		signal: AbortSignal,
-	): Promise<{ file: Blob; ms: number }> => {
+	): Promise<{ file: Blob; zip: boolean; ms: number; count: number; skipped: number }> => {
 		const response = await fetch("/api/replay/clip", { ...send("POST", clip), signal });
 		if (!response.ok) throw problemIn(await response.json().catch(() => null), response.status);
+		const type = response.headers.get("content-type") ?? "";
 		return {
 			file: await response.blob(),
+			zip: type.includes("application/zip"),
 			ms: Number(response.headers.get(CLIP_LENGTH_HEADER)) || clip.to - clip.from,
+			count: Number(response.headers.get(CLIP_COUNT_HEADER)) || 1,
+			skipped: Number(response.headers.get(CLIP_SKIPPED_HEADER)) || 0,
 		};
 	},
 	/** Stills from one camera's footage, handed over one at a time as the recorder finds them. */

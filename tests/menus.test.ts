@@ -603,6 +603,12 @@ describe("playback menu", () => {
 			run: {
 				markClip: (end) => done.push(`mark ${end}`),
 				saveClip: (on) => done.push(`clip ${on}`),
+				saveScope: (scope) =>
+					done.push(
+						`scope ${scope.kind}${
+							scope.kind === "group" || scope.kind === "view" ? `:${scope.id ?? "none"}` : ""
+						}`,
+					),
 				toggle: () => done.push("toggle"),
 				skip: (ms) => done.push(`skip ${ms}`),
 				rate: (rate) => done.push(`rate ${rate}`),
@@ -700,9 +706,30 @@ describe("playback menu", () => {
 		const { menu, done } = playback({ camera: null, tile: id("c"), clip: "10:00:00 to 10:01:00" });
 		press(menu.nodes, "Save clip");
 		expect(done).toEqual(["clip c"]);
-		// The wall itself is no one camera, so there is nothing to save from it.
+		// The wall itself is no one camera, so there is no single "Save clip", but a submenu for scopes.
 		const wall = playback({ camera: null, clip: "10:00:00 to 10:01:00" });
 		expect(labels(wall.menu.nodes)).not.toContain("Save clip");
+		const forMenu = sub(wall.menu.nodes, "Save clips for");
+		press(forMenu.items, "This wall");
+		press(forMenu.items, "Front");
+		press(forMenu.items, "Pair");
+		expect(wall.done).toEqual(["scope wall", "scope group:front", "scope view:pair"]);
+
+		// Groups and saved views in the rail also offer saving the marked clip.
+		const group = buildMenu({ kind: "group", group: GroupId.parse("front") }, wall.ctx);
+		press(group.nodes, "Save 2 clips");
+		const view = buildMenu(
+			{ kind: "view", ref: { kind: "saved", id: ViewId.parse("pair") } },
+			wall.ctx,
+		);
+		press(view.nodes, "Save 2 clips");
+		expect(wall.done).toEqual([
+			"scope wall",
+			"scope group:front",
+			"scope view:pair",
+			"scope group:front",
+			"scope view:pair",
+		]);
 	});
 
 	test("one recorded camera leaves nothing to step to", () => {

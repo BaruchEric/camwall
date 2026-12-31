@@ -60,6 +60,7 @@ import {
 	type CameraId,
 	type Group,
 	GroupId,
+	MAX_CLIP_CAMERAS,
 	type PublicCamera,
 	REPLAY_RATES,
 	type ReplayRate,
@@ -68,6 +69,7 @@ import {
 	ViewId,
 } from "@/shared/schema";
 import type { Fit } from "@/web/components/Wall";
+import { type ClipScope, clipScopeChoices, recordedFromSlots } from "@/web/lib/clip";
 import { rateText } from "@/web/lib/frames";
 import type { PlayerState } from "@/web/lib/player";
 import { STATE_TEXT } from "@/web/lib/status";
@@ -246,6 +248,7 @@ export type ReplayCommands = {
 	copyLink: () => void;
 	markClip: (end: "from" | "to") => void;
 	saveClip: (camera: CameraId) => void;
+	saveScope: (scope: ClipScope) => void;
 	/** One camera in full view, at the same moment. */
 	open: (camera: CameraId) => void;
 	/** Stills of that camera, or a search for movement in it. */
@@ -832,6 +835,27 @@ function groupMenu(id: GroupId | null, ctx: MenuContext): MenuSpec {
 			run: () => run.dispatch({ type: "add", cameras: missing }),
 		});
 	}
+	if (ctx.replay && ctx.replay.clip.text !== null) {
+		const recorded = cameras.filter((c) => c.hasReplay);
+		if (recorded.length > 0 && recorded.length <= MAX_CLIP_CAMERAS) {
+			const many = recorded.length > 1;
+			const saving = ctx.replay.clip.saving;
+			nodes.push(RULE, {
+				kind: "action",
+				label: saving
+					? many
+						? `Saving ${recorded.length} clips`
+						: "Saving clip"
+					: many
+						? `Save ${recorded.length} clips`
+						: "Save clip",
+				icon: Download,
+				note: ctx.replay.clip.text,
+				disabled: saving,
+				run: () => ctx.replay?.run.saveScope({ kind: "group", id }),
+			});
+		}
+	}
 	nodes.push(RULE, {
 		kind: "action",
 		label: collapsed.has(key) ? "Show cameras" : "Hide cameras",
@@ -932,6 +956,28 @@ function savedViewMenu(view: View, ctx: MenuContext): MenuSpec {
 		icon: Link,
 		run: () => run.copyLink(ref),
 	});
+	if (ctx.replay && ctx.replay.clip.text !== null) {
+		const byId = new Map(state.cameras.map((c) => [c.id, c]));
+		const recorded = recordedFromSlots(view.slots, byId);
+		if (recorded.length > 0 && recorded.length <= MAX_CLIP_CAMERAS) {
+			const many = recorded.length > 1;
+			const saving = ctx.replay.clip.saving;
+			nodes.push({
+				kind: "action",
+				label: saving
+					? many
+						? `Saving ${recorded.length} clips`
+						: "Saving clip"
+					: many
+						? `Save ${recorded.length} clips`
+						: "Save clip",
+				icon: Download,
+				note: ctx.replay.clip.text,
+				disabled: saving,
+				run: () => ctx.replay?.run.saveScope({ kind: "view", id: view.id }),
+			});
+		}
+	}
 	if (state.views.length < MAX_VIEWS) {
 		nodes.push({
 			kind: "action",
@@ -1289,6 +1335,51 @@ function replayMenu(ctx: MenuContext, replay: ReplayMenu, tile: CameraId | null)
 			disabled: replay.clip.saving,
 			run: () => commands.saveClip(camera),
 		});
+	}
+	if (replay.clip.text !== null) {
+		const byId = new Map(state.cameras.map((c) => [c.id, c]));
+		const wallCameras = recordedFromSlots(wall.slots, byId);
+		const choices = clipScopeChoices({
+			cameras: state.cameras,
+			groups: state.groups,
+			views: state.views,
+			selected: camera ? (cameraOf(ctx, camera) ?? null) : null,
+			wallName: resolveRef(wall.ref, state)?.name ?? "All cameras",
+			wallCameras,
+			pageCameras: wallCameras,
+		});
+		const subItems: MenuNode[] = [];
+		const pushOption = (scope: ClipScope, label: string, total: number) => {
+			if (total > MAX_CLIP_CAMERAS) return;
+			subItems.push({
+				kind: "action",
+				label,
+				note: count(total, "camera"),
+				disabled: replay.clip.saving,
+				run: () => commands.saveScope(scope),
+			});
+		};
+		if (wallCameras.length > (camera ? 1 : 0)) {
+			pushOption({ kind: "wall" }, "This wall", wallCameras.length);
+		}
+		if (choices.groups.length > 0) {
+			subItems.push({ kind: "section", label: "Groups" });
+			for (const option of choices.groups) pushOption(option.scope, option.label, option.count);
+		}
+		if (choices.views.length > 0) {
+			subItems.push({ kind: "section", label: "Saved views" });
+			for (const option of choices.views) pushOption(option.scope, option.label, option.count);
+		}
+		const hasActions = subItems.some((item) => item.kind === "action");
+		if (hasActions) {
+			nodes.push({
+				kind: "sub",
+				label: replay.clip.saving ? "Saving clips" : "Save clips for",
+				icon: Download,
+				note: camera ? undefined : replay.clip.text,
+				items: subItems,
+			});
+		}
 	}
 	if (!onWall && others.length > 1) {
 		nodes.push(

@@ -1,6 +1,7 @@
 import {
 	DvrConnection,
 	dateId,
+	mergeSpans,
 	moveReplay,
 	openReplay,
 	type RecorderAddress,
@@ -32,6 +33,8 @@ const LEAD_IN_MS = 5000;
 const MAX_OWED = 120;
 const SILENT_MS = 8000;
 const MAX_BYTES = 256 * 1024 * 1024;
+/** Multi-camera archives hold several streams in memory at once, so they get a wider cap. */
+const MAX_MULTI_BYTES = 512 * 1024 * 1024;
 
 export class NothingRecorded extends Error {
 	constructor() {
@@ -104,29 +107,139 @@ export type ClipSource = {
 	signal: AbortSignal;
 };
 
+export type RecorderClipsJob = {
+	address: RecorderAddress;
+	channels: readonly number[];
+};
+
+export type MultiClipSource = {
+	recorders: readonly RecorderClipsJob[];
+	quality: Quality;
+	day: string;
+	from: number;
+	to: number;
+	signal: AbortSignal;
+};
+
+type ByteBudget = {
+	bytes: number;
+	limit: number;
+	multi: boolean;
+};
+
 /** Reads part of a day off the recorder as fast as it plays, and returns it as one MP4. */
 export async function readClip(source: ClipSource): Promise<Clip> {
 	const { address, channel, quality, day, from, to, signal } = source;
-	const spans = (await readChannelSpans(address, day, [channel])).get(channel) ?? [];
+	const budget: ByteBudget = { bytes: 0, limit: MAX_BYTES, multi: false };
+	const built = await readRecorderClips({
+		address,
+		channels: [channel],
+		quality,
+		day,
+		from,
+		to,
+		signal,
+		budget,
+	});
+	const clip = built.get(channel);
+	if (!clip) throw new NothingRecorded();
+	return clip;
+}
+
+/**
+ * Reads the same stretch from several cameras across one or more recorders. Channels on the same
+ * recorder share one connection and one pass. Returns each recorder's built clips by channel;
+ * channels with nothing recorded in the stretch are omitted.
+ */
+export async function readClips(source: MultiClipSource): Promise<Map<number, Clip>[]> {
+	const { recorders, quality, day, from, to, signal } = source;
+	const budget: ByteBudget = { bytes: 0, limit: MAX_MULTI_BYTES, multi: true };
+	const stop = new AbortController();
+	const combined = AbortSignal.any([signal, stop.signal]);
+	try {
+		return await Promise.all(
+			recorders.map((job) =>
+				readRecorderClips({
+					address: job.address,
+					channels: job.channels,
+					quality,
+					day,
+					from,
+					to,
+					signal: combined,
+					budget,
+				}),
+			),
+		);
+	} catch (error) {
+		stop.abort();
+		throw error;
+	}
+}
+
+async function readRecorderClips({
+	address,
+	channels,
+	quality,
+	day,
+	from,
+	to,
+	signal,
+	budget,
+}: {
+	address: RecorderAddress;
+	channels: readonly number[];
+	quality: Quality;
+	day: string;
+	from: number;
+	to: number;
+	signal: AbortSignal;
+	budget: ByteBudget;
+}): Promise<Map<number, Clip>> {
+	const unique = [...new Set(channels)];
+	if (unique.length === 0) return new Map();
+	const spansByChannel = await readChannelSpans(address, day, unique);
+	const active = unique.filter((channel) => {
+		const first = nextRecorded(spansByChannel.get(channel) ?? [], from);
+		return first !== null && first < to;
+	});
+	if (active.length === 0) return new Map();
+	const spans = mergeSpans(active.flatMap((channel) => spansByChannel.get(channel) ?? []));
 	const first = nextRecorded(spans, from);
-	if (first === null || first >= to) throw new NothingRecorded();
+	if (first === null || first >= to) return new Map();
 	signal.throwIfAborted();
+
 	const connection = await DvrConnection.open(address);
 	try {
 		const id = await dateId(connection, day);
-		if (id === 0) throw new NothingRecorded();
-		const target: ReplayTarget = { id, channels: [channel], quality };
+		if (id === 0) return new Map();
+		const target: ReplayTarget = { id, channels: active, quality };
 		const start = first > from ? first : Math.max(0, from - LEAD_IN_MS);
 		await openReplay(connection, target, start);
-		const frames = new ClipFrames(from);
-		const end = await pullFrames(connection, target, { spans, start, to, signal, frames });
-		return frames.build(end);
+		const framesByChannel = new Map(active.map((channel) => [channel, new ClipFrames(from)]));
+		const ends = await pullFrames(connection, target, {
+			spans,
+			start,
+			to,
+			signal,
+			framesByChannel,
+			budget,
+		});
+		const clips = new Map<number, Clip>();
+		for (const [channel, frames] of framesByChannel) {
+			try {
+				clips.set(channel, frames.build(ends.get(channel) ?? null));
+			} catch (error) {
+				if (!(error instanceof NothingRecorded)) throw error;
+			}
+		}
+		return clips;
 	} finally {
 		connection.close();
 	}
 }
 
-/** Moves the recorder's clock to `to`, and answers with the time of the first frame past it. */
+/** Moves the recorder's clock to `to`, and answers with the time of each channel's first frame past it. */
 function pullFrames(
 	connection: DvrConnection,
 	target: ReplayTarget,
@@ -135,15 +248,17 @@ function pullFrames(
 		start,
 		to,
 		signal,
-		frames,
+		framesByChannel,
+		budget,
 	}: {
 		spans: readonly Span[];
 		start: number;
 		to: number;
 		signal: AbortSignal;
-		frames: ClipFrames;
+		framesByChannel: ReadonlyMap<number, ClipFrames>;
+		budget: ByteBudget;
 	},
-): Promise<number | null> {
+): Promise<Map<number, number>> {
 	return new Promise((resolve, reject) => {
 		let clock = start;
 		let stuck = 0;
@@ -152,13 +267,14 @@ function pullFrames(
 		/** The newest frame, or where the clock last jumped to. */
 		let heardUpTo = start;
 		let moving = false;
+		const ends = new Map<number, number>();
 
 		const finish = (settle: () => void) => {
 			clearInterval(timer);
 			signal.removeEventListener("abort", gone);
 			settle();
 		};
-		const done = (end: number | null) => finish(() => resolve(end));
+		const done = () => finish(() => resolve(ends));
 		const fail = (error: Error) => finish(() => reject(error));
 		const gone = () => fail(new Error("The viewer left"));
 
@@ -172,25 +288,38 @@ function pullFrames(
 				stuck = ms === clock ? stuck + 1 : 0;
 				clock = ms;
 				// A silent channel sends no frame to end on, and near the present the clock stops.
-				if (clock >= to + QUIET_MS || stuck >= STUCK_PULLS) done(null);
+				if (clock >= to + QUIET_MS || stuck >= STUCK_PULLS) done();
 				return;
 			}
 			const frame = parseVideo(message);
-			if (!frame || frame.channel !== target.channels[0] || moving) return;
+			if (!frame || moving) return;
+			const frames = framesByChannel.get(frame.channel);
+			if (!frames || ends.has(frame.channel)) return;
 			if (frame.ms >= to) {
-				done(frame.ms);
+				ends.set(frame.channel, frame.ms);
+				if (ends.size === framesByChannel.size) done();
 				return;
 			}
 			heardUpTo = Math.max(heardUpTo, frame.ms);
+			const before = frames.bytes;
 			frames.add(frame);
-			if (frames.bytes > MAX_BYTES) {
-				fail(new Error("That clip is too big. Choose a shorter stretch, or SD"));
+			budget.bytes += frames.bytes - before;
+			if (budget.bytes > budget.limit) {
+				fail(
+					new Error(
+						budget.multi
+							? "Those clips are too big. Choose a shorter stretch, fewer cameras, or SD"
+							: "That clip is too big. Choose a shorter stretch, or SD",
+					),
+				);
 			}
 		};
 
 		const jump = async (ms: number) => {
 			moving = true;
-			frames.jump();
+			for (const [channel, frames] of framesByChannel) {
+				if (!ends.has(channel)) frames.jump();
+			}
 			try {
 				await moveReplay(connection, target, ms);
 			} catch (error) {
@@ -209,10 +338,10 @@ function pullFrames(
 				fail(new Error("The recorder stopped answering"));
 				return;
 			}
-			if (clock - heardUpTo > QUIET_MS) {
+			if (clock < to && clock - heardUpTo > QUIET_MS) {
 				const next = nextRecorded(spans, clock);
 				if (next === null || next >= to) {
-					done(null);
+					done();
 					return;
 				}
 				if (next > clock + QUIET_MS) {

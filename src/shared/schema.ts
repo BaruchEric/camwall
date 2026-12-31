@@ -238,21 +238,31 @@ export type Span = z.infer<typeof ReplaySpans>["spans"][number];
 
 /** A clip is built in memory before it is sent, so its length has a limit. */
 export const MAX_CLIP_MS = 5 * 60_000;
+/** At most this many cameras go into one multi-camera clip download. */
+export const MAX_CLIP_CAMERAS = 32;
+
+const ClipStretch = z.object({
+	day: Day,
+	from: DayMs,
+	to: DayMs,
+	quality: Quality,
+});
 
 export const ClipRequest = z
-	.object({
-		camera: CameraId,
-		day: Day,
-		from: DayMs,
-		to: DayMs,
-		quality: Quality,
-	})
+	.union([
+		ClipStretch.extend({ camera: CameraId }),
+		ClipStretch.extend({ cameras: z.array(CameraId).min(1).max(MAX_CLIP_CAMERAS) }),
+	])
 	.refine(({ from, to }) => to > from, "A clip has to end after it starts")
 	.refine(({ from, to }) => to - from <= MAX_CLIP_MS, "A clip can be 5 minutes at most");
 export type ClipRequest = z.infer<typeof ClipRequest>;
 
 /** How long the finished clip runs, which gaps in the footage can make shorter than asked. */
 export const CLIP_LENGTH_HEADER = "X-Clip-Ms";
+/** How many camera clips are inside a multi-camera archive. */
+export const CLIP_COUNT_HEADER = "X-Clip-Count";
+/** How many requested cameras had nothing recorded in that stretch. */
+export const CLIP_SKIPPED_HEADER = "X-Clip-Skipped";
 
 /** Part of a day, in milliseconds after midnight. */
 export type DayRange = { from: number; to: number };

@@ -22,7 +22,14 @@ import { Dialog } from "@/web/components/ui";
 import { type Fit, Wall } from "@/web/components/Wall";
 import { api } from "@/web/lib/api";
 import { useBookmarks } from "@/web/lib/bookmarks";
-import { clipState, useClip } from "@/web/lib/clip";
+import {
+	type ClipContext,
+	type ClipScope,
+	clipState,
+	recordedFromSlots,
+	resolveClipTarget,
+	useClip,
+} from "@/web/lib/clip";
 import { readPref, useMedia, writePref } from "@/web/lib/hooks";
 import type { FindWay, MenuSpec, ReplayMenu, TileCell } from "@/web/lib/menus";
 import { canCopyImage, copySnapshot, copyText, saveSnapshot } from "@/web/lib/snapshot";
@@ -642,8 +649,27 @@ export function Workspace({
 				markClip: (end) => clip.mark(end, momentNow()),
 				saveClip: (camera) => {
 					const small = controls()?.status().quality === "sub";
-					const name = cameras.get(camera)?.name ?? camera;
-					clip.save({ id: camera, name }, small ? "sub" : "main");
+					const found = cameras.get(camera);
+					if (found) {
+						clip.save(
+							{ label: found.name, fileStem: found.name, cameras: [found] },
+							small ? "sub" : "main",
+						);
+					}
+				},
+				saveScope: (scope: ClipScope) => {
+					const small = controls()?.status().quality === "sub";
+					const wallCameras = recordedFromSlots(wall.slots, cameras);
+					const ctx: ClipContext = {
+						cameras: state.cameras,
+						groups: state.groups,
+						views: state.views,
+						selected: null,
+						wallName: resolved?.name ?? "All cameras",
+						wallCameras,
+						pageCameras: wallCameras,
+					};
+					clip.save(resolveClipTarget(scope, ctx), small ? "sub" : "main");
 				},
 				open: (camera) => showReplay(camera),
 				find: (camera, way) => (replayCamera ? controls()?.find(way) : showReplay(camera, way)),
@@ -810,6 +836,9 @@ export function Workspace({
 							camera={replayCamera}
 							cameras={stepCameras}
 							names={cameras}
+							groups={state.groups}
+							views={state.views}
+							wallName={viewName}
 							at={replayAt}
 							clip={clip}
 							bookmarks={bookmarks}
@@ -823,6 +852,9 @@ export function Workspace({
 						<ReplayWall
 							wall={wall}
 							cameras={cameras}
+							groups={state.groups}
+							views={state.views}
+							wallName={viewName}
 							fit={fit}
 							compact={compact}
 							at={replayAt}

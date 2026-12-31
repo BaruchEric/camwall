@@ -13,9 +13,11 @@ import type {
 	Bookmark,
 	CameraId,
 	DayRange,
+	Group,
 	PublicCamera,
 	Quality,
 	ReplayRate,
+	View,
 } from "@/shared/schema";
 import { BookmarksMenu } from "@/web/components/Bookmarks";
 import { MovementBar, MovementLayer } from "@/web/components/Movement";
@@ -29,7 +31,7 @@ import {
 import { StillsSheet } from "@/web/components/StillsSheet";
 import { ZoomBadge } from "@/web/components/ZoomBadge";
 import { type BookmarkTool, bookmarksOn } from "@/web/lib/bookmarks";
-import type { ClipTool } from "@/web/lib/clip";
+import type { ClipContext, ClipTool } from "@/web/lib/clip";
 import { useMedia } from "@/web/lib/hooks";
 import type { FindWay, ReplayStatus } from "@/web/lib/menus";
 import {
@@ -85,6 +87,9 @@ export function ReplayView({
 	camera,
 	cameras,
 	names,
+	groups,
+	views,
+	wallName,
 	at,
 	clip,
 	bookmarks,
@@ -99,6 +104,9 @@ export function ReplayView({
 	cameras: readonly PublicCamera[];
 	/** Every camera, for the bookmarks of the ones not on the wall. */
 	names: ReadonlyMap<CameraId, PublicCamera>;
+	groups: readonly Group[];
+	views: readonly View[];
+	wallName: string;
 	/** Where to open, from a link or the wall. Null opens just before the newest footage. */
 	at: Moment | null;
 	clip: ClipTool;
@@ -288,6 +296,19 @@ export function ReplayView({
 			looks.length > 1 ? widen : look ? closeStills : search ? () => setSearch(null) : onClose,
 	});
 
+	const clipContext: ClipContext = useMemo(
+		() => ({
+			cameras: [...names.values()],
+			groups,
+			views,
+			selected: names.get(camera) ?? null,
+			wallName,
+			wallCameras: cameras,
+			pageCameras: cameras,
+		}),
+		[names, groups, views, camera, wallName, cameras],
+	);
+
 	return (
 		<section className="replay" aria-label={`Recordings from ${name}`} data-menu={menuId.replay}>
 			<div
@@ -357,8 +378,8 @@ export function ReplayView({
 			<ClipBar
 				clip={clip}
 				day={day}
-				camera={name}
-				onSave={() => clip.save({ id: camera, name }, quality)}
+				context={clipContext}
+				onSave={(target) => clip.save(target, quality)}
 			/>
 			<ReplayBar
 				playback={playback}

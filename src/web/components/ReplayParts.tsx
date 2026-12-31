@@ -1,6 +1,8 @@
 import {
 	CalendarDays,
 	Camera as CameraIcon,
+	Check,
+	ChevronDown,
 	ChevronLeft,
 	ChevronRight,
 	Images,
@@ -22,10 +24,29 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { type Bookmark, REPLAY_RATES, type Span } from "@/shared/schema";
+import {
+	type Bookmark,
+	type CameraId,
+	MAX_CLIP_CAMERAS,
+	type PublicCamera,
+	REPLAY_RATES,
+	type Span,
+} from "@/shared/schema";
 import { Menu } from "@/web/components/ui";
 import { bookmarkNear } from "@/web/lib/bookmarks";
-import { type ClipMarks, type ClipTool, clipState } from "@/web/lib/clip";
+import {
+	type ClipContext,
+	type ClipMarks,
+	type ClipScope,
+	type ClipScopeOption,
+	type ClipTarget,
+	type ClipTool,
+	clipScopeChoices,
+	clipState,
+	defaultClipScope,
+	resolveClipTarget,
+	sameClipScope,
+} from "@/web/lib/clip";
 import { rateName, rateText, stepRate } from "@/web/lib/frames";
 import { keysTaken } from "@/web/lib/hooks";
 import { type Move, marksOf } from "@/web/lib/motion";
@@ -244,38 +265,321 @@ export function PlaybackNote({ playback }: { playback: Playback }) {
 	);
 }
 
+function ClipScopePanel({
+	ctx,
+	scope,
+	target,
+	onScope,
+	onClose,
+}: {
+	ctx: ClipContext;
+	scope: ClipScope | null;
+	target: ClipTarget;
+	onScope: (next: ClipScope) => void;
+	onClose: () => void;
+}) {
+	const choices = useMemo(() => clipScopeChoices(ctx), [ctx]);
+	const active = scope ?? defaultClipScope(ctx);
+	const [picking, setPicking] = useState(false);
+	const [filter, setFilter] = useState("");
+
+	const choose = (next: ClipScope) => {
+		onScope(next);
+		onClose();
+	};
+
+	const openPick = () => {
+		if (scope?.kind !== "pick") {
+			onScope({ kind: "pick", cameras: target.cameras.map((c) => c.id) });
+		}
+		setPicking(true);
+	};
+
+	const picked = useMemo(
+		() => new Set(scope?.kind === "pick" ? scope.cameras : target.cameras.map((c) => c.id)),
+		[scope, target.cameras],
+	);
+
+	const setPicked = (next: Iterable<CameraId>) => {
+		const wanted = new Set(next);
+		onScope({
+			kind: "pick",
+			cameras: choices.recorded.filter((c) => wanted.has(c.id)).map((c) => c.id),
+		});
+	};
+
+	const toggleCamera = (id: CameraId) => {
+		const next = new Set(picked);
+		if (!next.delete(id)) next.add(id);
+		setPicked(next);
+	};
+
+	const toggleGroup = (cameras: readonly PublicCamera[]) => {
+		const allOn = cameras.every((c) => picked.has(c.id));
+		const next = new Set(picked);
+		for (const camera of cameras) {
+			if (allOn) next.delete(camera.id);
+			else next.add(camera.id);
+		}
+		setPicked(next);
+	};
+
+	if (picking) {
+		const query = filter.trim().toLowerCase();
+		const shown =
+			query === ""
+				? choices.recorded
+				: choices.recorded.filter((c) => c.name.toLowerCase().includes(query));
+		const grouped = ctx.groups.length > 0;
+		const sections: { key: string; title: string; cameras: PublicCamera[] }[] = [];
+		if (grouped) {
+			for (const group of ctx.groups) {
+				const list = shown.filter((c) => c.groupId === group.id);
+				if (list.length > 0) sections.push({ key: group.id, title: group.name, cameras: list });
+			}
+			const ungrouped = shown.filter((c) => c.groupId === null);
+			if (ungrouped.length > 0) {
+				sections.push({ key: "ungrouped", title: "Ungrouped", cameras: ungrouped });
+			}
+		} else if (shown.length > 0) {
+			sections.push({ key: "all", title: "", cameras: shown });
+		}
+		const wallDiffers =
+			ctx.wallCameras.length > 0 && ctx.wallCameras.length < choices.recorded.length;
+		const overLimit = picked.size > MAX_CLIP_CAMERAS;
+
+		return (
+			<div className="clip-scope clip-scope-pick">
+				<div className="clip-pick-head">
+					<button
+						type="button"
+						className="clip-pick-back"
+						aria-label="Back to scopes"
+						onClick={() => setPicking(false)}
+					>
+						<ChevronLeft size={15} />
+						Back
+					</button>
+					<span className={overLimit ? "clip-pick-count clip-pick-over" : "clip-pick-count"}>
+						{picked.size} of {choices.recorded.length}
+						{choices.recorded.length > MAX_CLIP_CAMERAS && ` (max ${MAX_CLIP_CAMERAS})`}
+					</span>
+				</div>
+				<div className="clip-pick-quick">
+					{wallDiffers && (
+						<button
+							type="button"
+							className="chip"
+							onClick={() => setPicked(ctx.wallCameras.map((c) => c.id))}
+						>
+							This wall
+						</button>
+					)}
+					<button
+						type="button"
+						className="chip"
+						onClick={() => setPicked(choices.recorded.slice(0, MAX_CLIP_CAMERAS).map((c) => c.id))}
+					>
+						{choices.recorded.length > MAX_CLIP_CAMERAS ? `First ${MAX_CLIP_CAMERAS}` : "All"}
+					</button>
+					<button
+						type="button"
+						className="chip"
+						disabled={picked.size === 0}
+						onClick={() => setPicked([])}
+					>
+						None
+					</button>
+				</div>
+				{choices.recorded.length >= 10 && (
+					<input
+						className="field clip-pick-filter"
+						type="search"
+						aria-label="Find a camera"
+						placeholder="Find a camera"
+						value={filter}
+						onChange={(event) => setFilter(event.target.value)}
+					/>
+				)}
+				<div className="clip-pick-list">
+					{sections.length === 0 ? (
+						<p className="clip-scope-empty">No cameras match</p>
+					) : (
+						sections.map((section) => (
+							<div key={section.key} className="clip-pick-section">
+								{section.title !== "" && (
+									<button
+										type="button"
+										className="clip-pick-group"
+										onClick={() => toggleGroup(section.cameras)}
+									>
+										<span>{section.title}</span>
+										<span className="clip-scope-count">
+											{section.cameras.filter((c) => picked.has(c.id)).length}/
+											{section.cameras.length}
+										</span>
+									</button>
+								)}
+								{section.cameras.map((camera) => (
+									<label key={camera.id} className="clip-pick-row">
+										<input
+											type="checkbox"
+											checked={picked.has(camera.id)}
+											onChange={() => toggleCamera(camera.id)}
+										/>
+										<span>{camera.name}</span>
+									</label>
+								))}
+							</div>
+						))
+					)}
+				</div>
+				<div className="clip-pick-foot">
+					<button type="button" className="clip-pick-done" onClick={onClose}>
+						Done
+					</button>
+				</div>
+			</div>
+		);
+	}
+
+	const renderOption = (option: ClipScopeOption, key: string) => {
+		const on = sameClipScope(active, option.scope);
+		return (
+			<button
+				key={key}
+				type="button"
+				className={on ? "clip-scope-row clip-scope-on" : "clip-scope-row"}
+				onClick={() => choose(option.scope)}
+			>
+				<span className="clip-scope-mark" aria-hidden="true">
+					{on && <Check size={14} />}
+				</span>
+				<span className="clip-scope-name">{option.label}</span>
+				<span className="clip-scope-count">{option.count}</span>
+			</button>
+		);
+	};
+
+	const customActive = active.kind === "pick";
+	return (
+		<div className="clip-scope" role="menu" aria-label="Save clips from">
+			{choices.current.map((option, i) => renderOption(option, `cur-${option.scope.kind}-${i}`))}
+			{choices.groups.length > 0 && (
+				<>
+					<div className="clip-scope-head">Groups</div>
+					{choices.groups.map((option) =>
+						renderOption(
+							option,
+							`grp-${option.scope.kind === "group" ? (option.scope.id ?? "ungrouped") : option.label}`,
+						),
+					)}
+				</>
+			)}
+			{choices.views.length > 0 && (
+				<>
+					<div className="clip-scope-head">Saved views</div>
+					{choices.views.map((option) =>
+						renderOption(
+							option,
+							`view-${option.scope.kind === "view" ? option.scope.id : option.label}`,
+						),
+					)}
+				</>
+			)}
+			{choices.recorded.length > 1 && (
+				<>
+					<div className="clip-scope-rule" />
+					<button
+						type="button"
+						className={customActive ? "clip-scope-row clip-scope-on" : "clip-scope-row"}
+						onClick={openPick}
+					>
+						<span className="clip-scope-mark" aria-hidden="true">
+							{customActive && <Check size={14} />}
+						</span>
+						<span className="clip-scope-name">Pick cameras…</span>
+						<span className="clip-scope-count">
+							{customActive ? `${target.cameras.length}` : ""}
+							<ChevronRight size={14} />
+						</span>
+					</button>
+				</>
+			)}
+		</div>
+	);
+}
+
 /** The clip being marked, and the way to save it. Shows once there is a mark on this day. */
 export function ClipBar({
 	clip,
 	day,
-	camera,
+	context,
 	onSave,
 }: {
 	clip: ClipTool;
 	day: string | null;
-	/** Whose footage would be saved. Null on a wall with no tile selected. */
-	camera: string | null;
-	onSave: () => void;
+	context: ClipContext;
+	onSave: (target: ClipTarget) => void;
 }) {
-	const { marks, saving } = clip;
+	const { marks, saving, savingCount, scope } = clip;
 	if (!marks || marks.day !== day) return null;
 	const state = clipState(marks);
-	const pick = state.ready && camera === null;
+	const target = resolveClipTarget(scope, context);
+	const recordedCount = context.cameras.filter((c) => c.hasReplay).length;
+	const hasPicker = recordedCount > 1;
+	const count = target.cameras.length;
+	const empty = count === 0;
+	const tooMany = count > MAX_CLIP_CAMERAS;
+	const saveLabel = saving
+		? savingCount > 1
+			? `Saving ${savingCount} clips`
+			: "Saving clip"
+		: count > 1
+			? `Save ${count} clips`
+			: "Save clip";
+	const chipText =
+		count > 1 && scope?.kind !== "pick" ? `${target.label} (${count})` : target.label;
+
 	return (
 		<div className="clip-bar">
 			<Scissors size={15} aria-hidden="true" />
 			<span className="clip-text">
 				{state.text}
-				{camera && state.ready && ` from ${camera}`}
-				{pick && ". Select a tile to save its clip."}
+				{!hasPicker && count === 1 && state.ready && ` from ${target.label}`}
+				{state.ready && empty && ". Pick a camera to save."}
+				{state.ready && tooMany && `. At most ${MAX_CLIP_CAMERAS} cameras at once.`}
 			</span>
+			{hasPicker && (
+				<Menu
+					label={`Save from: ${chipText}. Change cameras.`}
+					align="end"
+					active={scope !== null}
+					button={
+						<span className="clip-scope-trigger">
+							<span>{chipText}</span>
+							<ChevronDown size={14} aria-hidden="true" />
+						</span>
+					}
+				>
+					{(close) => (
+						<ClipScopePanel
+							ctx={context}
+							scope={scope}
+							target={target}
+							onScope={clip.setScope}
+							onClose={close}
+						/>
+					)}
+				</Menu>
+			)}
 			<button
 				type="button"
 				className="button button-primary"
-				disabled={!state.ready || camera === null || saving}
-				onClick={onSave}
+				disabled={!state.ready || empty || tooMany || saving}
+				onClick={() => onSave(target)}
 			>
-				{saving ? "Saving clip" : "Save clip"}
+				{saveLabel}
 			</button>
 			<button type="button" className="button button-quiet" onClick={clip.clear}>
 				{saving ? "Cancel" : "Clear"}

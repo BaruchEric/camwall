@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { join, normalize, sep } from "node:path";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import { z } from "zod";
-import { NothingRecorded, readClip } from "@/server/clip";
+import { NothingRecorded, readClip, readClips } from "@/server/clip";
 import { mergeSpans, readChannelSpans, readDays, testRecorder } from "@/server/dvr/client";
 import { type Go2rtc, streamName } from "@/server/go2rtc";
 import { log } from "@/server/log";
@@ -18,6 +18,7 @@ import {
 } from "@/server/replay";
 import { readStills } from "@/server/stills";
 import type { Store } from "@/server/store";
+import { buildZip, type ZipEntry } from "@/server/zip";
 import {
 	type AppState,
 	applyPatch,
@@ -26,7 +27,9 @@ import {
 	BookmarkNote,
 	type Camera,
 	CameraId,
+	CLIP_COUNT_HEADER,
 	CLIP_LENGTH_HEADER,
+	CLIP_SKIPPED_HEADER,
 	ClipRequest,
 	type Config,
 	DAY_MS,
@@ -210,11 +213,20 @@ class Refused extends Error {
 const newBookmarkId = () =>
 	BookmarkId.parse(Array.from(randomBytes(12), (byte) => (byte % 36).toString(36)).join(""));
 
+const pad2 = (value: number) => String(value).padStart(2, "0");
+
+function clipEntryName(camera: string, day: string, ms: number): string {
+	const seconds = Math.floor(ms / 1000);
+	const clock = `${pad2(Math.floor(seconds / 3600))}-${pad2(Math.floor(seconds / 60) % 60)}-${pad2(seconds % 60)}`;
+	const stem = camera.replace(/[^\w-]+/g, "-") || "camera";
+	return `${stem}_${day}_${clock}.mp4`;
+}
+
 /** A camera's recorder and channel, if it has recordings. */
 function replaySource(config: Config, id: string | undefined) {
 	const camera = config.cameras.find((c) => c.id === id);
 	const recorder = config.recorders.find((r) => r.id === camera?.replay?.recorder);
-	return camera?.replay && recorder ? { recorder, channel: camera.replay.channel } : null;
+	return camera?.replay && recorder ? { camera, recorder, channel: camera.replay.channel } : null;
 }
 
 type RecorderChannels = { recorder: Recorder; channels: ReplayChannel[] };
@@ -307,25 +319,98 @@ export function createApp({ store, login, go2rtc, staticDir, allowedOrigins }: A
 	async function clip(request: Request, server: Server<SocketData>): Promise<Response> {
 		const asked = ClipRequest.safeParse(await readJson(request));
 		if (!asked.success) return problem(firstIssue(asked.error), 400);
-		const { camera, ...stretch } = asked.data;
-		const source = replaySource(store.config, camera);
-		if (!source) return problem("That camera has no recordings", 404);
+		const stretch = {
+			day: asked.data.day,
+			from: asked.data.from,
+			to: asked.data.to,
+			quality: asked.data.quality,
+		};
+		const ids = "cameras" in asked.data ? [...new Set(asked.data.cameras)] : [asked.data.camera];
+		if (ids.length === 1) {
+			const source = replaySource(store.config, ids[0]);
+			if (!source) return problem("That camera has no recordings", 404);
+			if (clips >= MAX_CLIPS)
+				return problem("Other clips are being saved. Try again shortly.", 429);
+			clips++;
+			// Nothing is sent until the clip is whole, which the server would take for a dead request.
+			server.timeout(request, 0);
+			try {
+				const { parts, ms } = await readClip({
+					address: source.recorder,
+					channel: source.channel,
+					...stretch,
+					signal: request.signal,
+				});
+				return new Response(new Blob(parts), {
+					headers: {
+						"Content-Type": "video/mp4",
+						"Cache-Control": "no-store",
+						[CLIP_LENGTH_HEADER]: String(ms),
+						[CLIP_COUNT_HEADER]: "1",
+						[CLIP_SKIPPED_HEADER]: "0",
+					},
+				});
+			} catch (error) {
+				const message = error instanceof Error ? error.message : "The recorder did not answer";
+				return problem(message, error instanceof NothingRecorded ? 404 : 502);
+			} finally {
+				clips--;
+			}
+		}
+
+		const targets = ids.map((id) => replaySource(store.config, id));
+		if (targets.some((t) => t === null)) {
+			return problem("Those cameras have no recordings", 404);
+		}
+		const resolved = targets.filter((t): t is NonNullable<typeof t> => t !== null);
 		if (clips >= MAX_CLIPS) return problem("Other clips are being saved. Try again shortly.", 429);
 		clips++;
-		// Nothing is sent until the clip is whole, which the server would take for a dead request.
 		server.timeout(request, 0);
 		try {
-			const { parts, ms } = await readClip({
-				address: source.recorder,
-				channel: source.channel,
+			const byRecorder = new Map<string, { address: Recorder; channels: Set<number> }>();
+			for (const target of resolved) {
+				const entry = byRecorder.get(target.recorder.id) ?? {
+					address: target.recorder,
+					channels: new Set<number>(),
+				};
+				entry.channels.add(target.channel);
+				byRecorder.set(target.recorder.id, entry);
+			}
+			const jobs = [...byRecorder.entries()].map(([id, entry]) => ({
+				id,
+				address: entry.address,
+				channels: [...entry.channels],
+			}));
+			const built = await readClips({
+				recorders: jobs,
 				...stretch,
 				signal: request.signal,
 			});
-			return new Response(new Blob(parts), {
+			const byId = new Map(jobs.map((job, index) => [job.id, built[index] ?? new Map()]));
+			const entries: ZipEntry[] = [];
+			let maxMs = 0;
+			let skipped = 0;
+			for (const target of resolved) {
+				const found = byId.get(target.recorder.id)?.get(target.channel);
+				if (!found) {
+					skipped++;
+					continue;
+				}
+				maxMs = Math.max(maxMs, found.ms);
+				entries.push({
+					name: clipEntryName(target.camera.name, stretch.day, stretch.from),
+					parts: found.parts,
+				});
+			}
+			if (entries.length === 0) throw new NothingRecorded();
+			const archive = buildZip(entries, { day: stretch.day, ms: stretch.from });
+			return new Response(new Blob(archive), {
 				headers: {
-					"Content-Type": "video/mp4",
+					"Content-Type": "application/zip",
 					"Cache-Control": "no-store",
-					[CLIP_LENGTH_HEADER]: String(ms),
+					[CLIP_LENGTH_HEADER]: String(maxMs),
+					[CLIP_COUNT_HEADER]: String(entries.length),
+					[CLIP_SKIPPED_HEADER]: String(skipped),
 				},
 			});
 		} catch (error) {

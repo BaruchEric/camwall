@@ -12,9 +12,11 @@ import { MAIN_CAP, MAIN_MIN_WIDTH, type QualityChoice } from "@/shared/quality";
 import {
 	type Bookmark,
 	type CameraId,
+	type Group,
 	MAX_REPLAY_TRACKS,
 	type PublicCamera,
 	type Quality,
+	type View,
 } from "@/shared/schema";
 import { BookmarksMenu } from "@/web/components/Bookmarks";
 import type { ReplayControls } from "@/web/components/Replay";
@@ -27,7 +29,7 @@ import {
 } from "@/web/components/ReplayParts";
 import { type Fit, gridStyle, useWallLayout } from "@/web/components/Wall";
 import { type BookmarkTool, bookmarksOn } from "@/web/lib/bookmarks";
-import type { ClipTool } from "@/web/lib/clip";
+import { type ClipContext, type ClipTool, recordedFromSlots } from "@/web/lib/clip";
 import { useMedia, useSize } from "@/web/lib/hooks";
 import type { FindWay } from "@/web/lib/menus";
 import { Moving, watchMoving } from "@/web/lib/moving";
@@ -170,6 +172,9 @@ function ReplayTile({
 export function ReplayWall({
 	wall,
 	cameras,
+	groups,
+	views,
+	wallName,
 	fit,
 	compact,
 	at,
@@ -184,6 +189,9 @@ export function ReplayWall({
 }: {
 	wall: WallState;
 	cameras: ReadonlyMap<CameraId, PublicCamera>;
+	groups: readonly Group[];
+	views: readonly View[];
+	wallName: string;
 	fit: Fit;
 	compact: boolean;
 	at: Moment | null;
@@ -379,8 +387,29 @@ export function ReplayWall({
 		if (selectedCamera) snapshotOf(videoOf(selectedCamera.id), selectedCamera.name);
 	};
 	const mark = (end: "from" | "to") => clip.mark(end, day === null ? null : { day, ms: now() });
-	/** A clip is one camera's, so on a wall it is the selected tile's. */
+	/** A clip defaults to the selected tile, or the wall when none is selected. */
 	const clipCamera = selectedCamera?.hasReplay ? selectedCamera : null;
+	const wallCameras = useMemo(() => recordedFromSlots(wall.slots, cameras), [wall.slots, cameras]);
+	const pageCameras = useMemo(
+		() =>
+			recordedFromSlots(
+				placed.map((tile) => tile.camera),
+				cameras,
+			),
+		[placed, cameras],
+	);
+	const clipContext: ClipContext = useMemo(
+		() => ({
+			cameras: [...cameras.values()],
+			groups,
+			views,
+			selected: clipCamera,
+			wallName,
+			wallCameras,
+			pageCameras,
+		}),
+		[cameras, groups, views, clipCamera, wallName, wallCameras, pageCameras],
+	);
 
 	useImperativeHandle(
 		controls,
@@ -508,10 +537,10 @@ export function ReplayWall({
 			<ClipBar
 				clip={clip}
 				day={day}
-				camera={clipCamera?.name ?? null}
-				onSave={() => {
+				context={clipContext}
+				onSave={(target) => {
 					// A wall plays small pictures to save bandwidth. A clip is worth the big one.
-					if (clipCamera) clip.save(clipCamera, choice === "sub" ? "sub" : "main");
+					clip.save(target, choice === "sub" ? "sub" : "main");
 				}}
 			/>
 			<ReplayBar

@@ -465,6 +465,96 @@ describe("recorders", () => {
 		expect(ms).toBeLessThan(4000);
 	});
 
+	test("multiple cameras come back as one ZIP of MP4s, skipping silent channels", async () => {
+		const day = await today();
+		const recorderId = store.config.recorders[0]?.id;
+		if (!recorderId) throw new Error("Expected a recorder");
+		await store.update((config) => ({
+			...config,
+			cameras: [
+				...config.cameras,
+				{
+					id: CameraId.parse("gate"),
+					name: "Gate",
+					groupId: null,
+					main: "rtsp://127.0.0.1/mainStream1",
+					sub: null,
+					replay: { recorder: recorderId, channel: 1 },
+				},
+			],
+		}));
+		try {
+			// Single camera via `cameras` stays a plain MP4.
+			const single = await fetch(`${base}/api/replay/clip`, {
+				method: "POST",
+				body: JSON.stringify({
+					cameras: ["yard"],
+					day,
+					from: 3660500,
+					to: 3664500,
+					quality: "sub",
+				}),
+			});
+			expect(single.status).toBe(200);
+			expect(single.headers.get("content-type")).toBe("video/mp4");
+
+			// Two cameras both recording at 01:01:00 -> ZIP with 2 MP4s.
+			const both = await fetch(`${base}/api/replay/clip`, {
+				method: "POST",
+				body: JSON.stringify({
+					cameras: ["gate", "yard"],
+					day,
+					from: 3660500,
+					to: 3664500,
+					quality: "sub",
+				}),
+			});
+			expect(both.status).toBe(200);
+			expect(both.headers.get("content-type")).toBe("application/zip");
+			expect(both.headers.get("x-clip-count")).toBe("2");
+			expect(both.headers.get("x-clip-skipped")).toBe("0");
+			const zip = Buffer.from(await both.arrayBuffer());
+			expect(zip.readUInt32LE(0)).toBe(0x04034b50);
+			expect(zip.includes(`Gate_${day}_01-01-00.mp4`)).toBe(true);
+			expect(zip.includes(`Yard_${day}_01-01-00.mp4`)).toBe(true);
+			expect(zip.includes("ftyp")).toBe(true);
+
+			// At 01:11:40 yard (channel 2) is silent while gate (channel 1) records -> 1 saved, 1 skipped.
+			const partial = await fetch(`${base}/api/replay/clip`, {
+				method: "POST",
+				body: JSON.stringify({
+					cameras: ["gate", "yard"],
+					day,
+					from: 4300000,
+					to: 4304000,
+					quality: "sub",
+				}),
+			});
+			expect(partial.status).toBe(200);
+			expect(partial.headers.get("content-type")).toBe("application/zip");
+			expect(partial.headers.get("x-clip-count")).toBe("1");
+			expect(partial.headers.get("x-clip-skipped")).toBe("1");
+
+			// Including an unrecorded camera is refused.
+			const missing = await fetch(`${base}/api/replay/clip`, {
+				method: "POST",
+				body: JSON.stringify({
+					cameras: ["gate", "door"],
+					day,
+					from: 3660500,
+					to: 3664500,
+					quality: "sub",
+				}),
+			});
+			expect(missing.status).toBe(404);
+		} finally {
+			await store.update((config) => ({
+				...config,
+				cameras: config.cameras.filter((c) => c.id !== "gate"),
+			}));
+		}
+	});
+
 	const stillsOf = (body: object) =>
 		fetch(`${base}/api/replay/stills`, { method: "POST", body: JSON.stringify(body) });
 
